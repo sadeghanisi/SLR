@@ -151,8 +151,15 @@ RECORD_ORIGINS = {
 }
 
 
+from reference_identity import duplicate_links, normalize_doi
+
+
 class WorkspaceError(ValueError):
     """Base class for workspace validation and persistence errors."""
+
+
+class ReviewConflict(WorkspaceError):
+    """The submitted revision is no longer current."""
 
 
 class UnsafeWorkspacePath(WorkspaceError):
@@ -216,6 +223,8 @@ def create_workspace(
 
     workspace_root = validate_workspace_root(root)
     if workspace_root.exists():
+        if (workspace_root / WORKSPACE_JSON).exists() or (workspace_root / DATABASE_NAME).exists():
+            raise WorkspaceError("A workspace already exists here. Open it instead.")
         _reject_unrelated_existing_contents(workspace_root)
 
     workspace_root.mkdir(parents=True, exist_ok=True)
@@ -223,9 +232,7 @@ def create_workspace(
 
     metadata_path = workspace_root / WORKSPACE_JSON
     if metadata_path.exists():
-        metadata = _load_workspace_json(workspace_root)
-        if name:
-            metadata["name"] = name
+        raise WorkspaceError("Workspace already exists.")
     else:
         now = utc_now()
         metadata = {
@@ -249,6 +256,10 @@ def create_workspace(
     _write_workspace_json(workspace_root, metadata)
 
     migrate(workspace_root)
+    if reviewer_name_text:
+        with workspace_connection(workspace_root) as conn:
+            conn.execute("UPDATE reviewers SET display_name = ? WHERE reviewer_id = ?",
+                         (reviewer_name_text, DEFAULT_REVIEWER_ID))
     return open_workspace(workspace_root)
 
 
@@ -502,7 +513,7 @@ def validate_workspace_root(root: str | Path) -> Path:
             if workspace_root == Path(workspace_root.anchor).resolve():
                 raise UnsafeWorkspacePath("Drive root cannot be used as a workspace")
         except OSError:
-            raise UnsafeWorkspacePath("Drive root cannot be used as a workspace")
+            raise UnsafeWorkspacePath("Drive root cannot be used as a workspace") from None
     try:
         if workspace_root == Path.home().resolve():
             raise UnsafeWorkspacePath("Home directory cannot be used as a workspace")
@@ -587,11 +598,19 @@ def persist_reference_import(
                     copied["sha256"],
                     len(records),
                     imported_at,
-                    "{}",
+                    json_dumps({"skipped": getattr(records, "skipped", []),
+                                "input_rows": getattr(records, "rows", len(records))}),
                 ),
             )
             for index, record in enumerate(records):
                 record_id = _record_id(record)
+                previous = conn.execute(
+                    "SELECT title, authors, abstract, year, journal, doi FROM records WHERE record_id = ?",
+                    (record_id,),
+                ).fetchone()
+                if previous and any(_text(record.get(k)) != previous[k] for k in previous.keys()):
+                    identity = [_text(record.get(k)) for k in previous.keys()]
+                    record_id += "-" + hashlib.sha256(json_dumps(identity).encode()).hexdigest()[:16]
                 conn.execute(
                     """
                     INSERT OR IGNORE INTO records(
@@ -668,7 +687,7 @@ def apply_reference_deduplication(root: str | Path, *, fuzzy_threshold: int = 90
         threshold = int(fuzzy_threshold)
     except (TypeError, ValueError):
         threshold = 90
-    threshold = max(0, min(100, threshold))
+    threshold = max(1, min(100, threshold))
 
     with workspace_connection(workspace_root) as conn:
         records = [
@@ -676,7 +695,7 @@ def apply_reference_deduplication(root: str | Path, *, fuzzy_threshold: int = 90
             for row in conn.execute(
                 """
                 SELECT
-                    r.record_id, r.title, r.authors, r.year, r.doi, r.created_at,
+                    r.record_id, r.title, r.authors, r.year, r.journal, json_extract(r.metadata_json, '$.keep_separate') AS keep_separate, r.doi, r.created_at,
                     MIN(s.imported_at) AS first_imported_at,
                     MIN(rs.source_record_index) AS first_source_record_index
                 FROM records r
@@ -694,50 +713,15 @@ def apply_reference_deduplication(root: str | Path, *, fuzzy_threshold: int = 90
             ).fetchall()
         ]
 
-        duplicate_map: dict[str, dict[str, Any]] = {}
-        doi_canonicals: dict[str, str] = {}
-        pass1: list[dict[str, Any]] = []
-        for record in records:
-            record_id = record["record_id"]
-            doi = _dedup_doi(record.get("doi"))
-            if doi and doi in doi_canonicals:
-                duplicate_map[record_id] = {
-                    "duplicate_of_record_id": doi_canonicals[doi],
-                    "dedup_method": DEDUP_METHOD_DOI,
-                    "dedup_score": 100.0,
-                }
-                continue
-            if doi:
-                doi_canonicals[doi] = record_id
-            pass1.append(record)
-
-        kept_for_fuzzy: list[tuple[str, str, str]] = []
-        for record in pass1:
-            record_id = record["record_id"]
-            title = _dedup_title(record.get("title"))
-            doi = _dedup_doi(record.get('doi'))
-            if not title:
-                kept_for_fuzzy.append((record_id, title, doi))
-                continue
-            best_record_id = ""
-            best_score = 0.0
-            for kept_record_id, kept_title, kept_doi in kept_for_fuzzy:
-                if not kept_title:
-                    continue
-                if doi and kept_doi and doi != kept_doi:
-                    continue
-                score = _dedup_title_score(title, kept_title)
-                if score > best_score:
-                    best_score = score
-                    best_record_id = kept_record_id
-            if best_record_id and best_score >= threshold:
-                duplicate_map[record_id] = {
-                    "duplicate_of_record_id": best_record_id,
-                    "dedup_method": DEDUP_METHOD_FUZZY_TITLE,
-                    "dedup_score": round(best_score, 2),
-                }
-            else:
-                kept_for_fuzzy.append((record_id, title, doi))
+        duplicate_map = {
+            records[idx]["record_id"]: {
+                "duplicate_of_record_id": records[canonical]["record_id"],
+                "dedup_method": DEDUP_METHOD_DOI if method == "doi" else DEDUP_METHOD_FUZZY_TITLE,
+                "dedup_score": score,
+            }
+            for idx, (canonical, method, score) in duplicate_links(records, threshold).items()
+            if not records[idx].get('keep_separate')
+        }
 
         now = utc_now()
         conn.execute(
@@ -877,6 +861,34 @@ def apply_reference_deduplication(root: str | Path, *, fuzzy_threshold: int = 90
         }
 
 
+def hidden_references(root):
+    with workspace_connection(root) as conn:
+        return [dict(row) for row in conn.execute("""
+            SELECT r.record_id, r.title, r.authors, r.year, r.doi,
+                   kept.title AS kept_title, r.dedup_method AS method
+            FROM records r JOIN records kept ON kept.record_id=r.duplicate_of_record_id
+            WHERE r.record_origin=? AND r.is_active_for_screening=0 ORDER BY r.title, r.record_id
+        """, (RECORD_ORIGIN_IMPORTED_REFERENCE,))]
+
+
+def restore_reference(root, record_id):
+    with workspace_connection(root) as conn:
+        changed = conn.execute("""
+            UPDATE records SET is_active_for_screening=1, duplicate_of_record_id=NULL,
+                dedup_method='', dedup_score=NULL, updated_at=?,
+                metadata_json=json_set(metadata_json, '$.keep_separate', 1)
+            WHERE record_id=? AND record_origin=? AND duplicate_of_record_id IS NOT NULL
+        """, (utc_now(), record_id, RECORD_ORIGIN_IMPORTED_REFERENCE))
+        if not changed.rowcount:
+            raise WorkspaceError("No matching hidden reference.")
+        conn.execute("""
+            UPDATE record_sources SET dedup_status=?, duplicate_of_record_id=NULL,
+                dedup_method='', dedup_score=NULL WHERE record_id=?
+        """, (DEDUP_STATUS_UNIQUE, record_id))
+        _insert_audit_event(conn, event_type="reference_restored", entity_type="record",
+                            entity_id=record_id, summary="Reviewer restored a hidden record", metadata={})
+
+
 def copy_file_into_workspace(
     root: str | Path,
     source_path: str | Path,
@@ -947,6 +959,11 @@ def register_pdf(
     digest = sha256_file(target)
 
     with (workspace_connection(workspace_root) if _connection is None else nullcontext(_connection)) as conn:
+        if record_id and not conn.execute(
+            "SELECT 1 FROM records WHERE record_id=? AND is_active_for_screening=1 AND record_origin=?",
+            (record_id, RECORD_ORIGIN_IMPORTED_REFERENCE),
+        ).fetchone():
+            raise WorkspaceError("Select an active imported reference to attach a PDF.")
         conn.execute(
             """
             INSERT INTO pdfs(
@@ -1115,6 +1132,10 @@ def clear_pdfs(root: str | Path) -> None:
         )
 
 
+def load_references(root: str | Path):
+    return [row for row in load_records(root) if row["record_origin"] != RECORD_ORIGIN_PDF_ONLY]
+
+
 def load_records(root: str | Path, *, include_inactive: bool = False) -> list[dict[str, Any]]:
     where_sql = "" if include_inactive else "WHERE is_active_for_screening = 1"
     with workspace_connection(root) as conn:
@@ -1188,7 +1209,13 @@ def get_workspace_summary(root: str | Path) -> dict[str, Any]:
               AND duplicate_of_record_id IS NOT NULL
             """
         ).fetchone()["count"]
+        skipped = conn.execute("""
+            SELECT coalesce(sum(json_array_length(metadata_json, '$.skipped')), 0)
+            FROM sources WHERE source_type='reference_import'
+        """).fetchone()[0]
         counts = {
+            "skipped_reference_rows": skipped,
+            "input_reference_rows": int(raw_imported_records or 0) + skipped,
             "sources": conn.execute("SELECT COUNT(*) AS count FROM sources").fetchone()["count"],
             "records": conn.execute("SELECT COUNT(*) AS count FROM records").fetchone()["count"],
             "raw_imported_records": int(raw_imported_records or 0),
@@ -1335,7 +1362,8 @@ def finish_automation_run(
             SET finished_at = ?,
                 status = ?,
                 output_count = ?,
-                metadata_json = ?
+                metadata_json = CASE WHEN run_type='abstract_screening' THEN json_patch(metadata_json, ?4)
+                                     ELSE ?4 END
             WHERE run_id = ?
             """,
             (
@@ -1405,12 +1433,29 @@ def create_review_item(
         return _get_review_item_status(conn, item_id)
 
 
+def queue_counts(root, *, stage=None, status=None, origin=None):
+    """Return active, stage/origin scope and filtered totals in a single pass."""
+    where = "(:stage IS NULL OR ri.stage=:stage) AND (:origin IS NULL OR r.record_origin=:origin)"
+    with workspace_connection(root) as conn:
+        return dict(conn.execute(f"""
+            SELECT count(*) AS active,
+                   count(*) FILTER (WHERE {where}) AS scope,
+                   count(*) FILTER (WHERE {where} AND (:status IS NULL OR ri.status=:status)) AS filtered
+            FROM review_items ri JOIN records r ON ri.record_id=r.record_id
+            WHERE r.is_active_for_screening=1
+        """, {"stage": _normalize_stage(stage) if stage else None,
+              "status": _normalize_status_filter(status) if status else None,
+              "origin": _normalize_record_origin(origin) if origin else None}).fetchone())
+
+
 def get_review_queue(
     root: str | Path,
     *,
     stage: str | None = None,
     status: str | None = None,
     record_origin: str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
     stage_value = _normalize_stage(stage) if stage else None
     status_value = _normalize_status_filter(status) if status else None
@@ -1435,7 +1480,7 @@ def get_review_queue(
                 ri.item_id, ri.record_id, ri.pdf_id, ri.stage, ri.status,
                 {_REVIEW_SCOPE_COLUMNS},
                 ri.created_at, ri.updated_at, ri.metadata_json,
-                r.title, r.authors, r.year, r.journal, r.doi, r.source_file,
+                r.title, r.abstract, r.authors, r.year, r.journal, r.doi, r.source_file,
                 r.record_origin, r.is_active_for_screening,
                 r.duplicate_of_record_id, r.dedup_method, r.dedup_score,
                 p.relative_path AS pdf_relative_path,
@@ -1457,20 +1502,32 @@ def get_review_queue(
                     ELSE 9
                 END,
                 r.title COLLATE NOCASE,
-                ri.created_at
+                ri.created_at, ri.item_id
+            LIMIT ? OFFSET ?
             """,
-            params,
+            [*params, limit if limit is not None else -1, max(0, offset)],
         ).fetchall()
+        latest = {}
+        for start in range(0, len(rows), 400):
+            ids = [row["item_id"] for row in rows[start:start + 400]]
+            placeholders = ",".join("?" for _ in ids)
+            decisions = conn.execute(f"""
+                SELECT * FROM (
+                    SELECT d.*, d.rowid AS seq, row_number() OVER (
+                        PARTITION BY review_item_id, actor_type ORDER BY created_at DESC, d.rowid DESC
+                    ) AS position FROM decisions d WHERE review_item_id IN ({placeholders})
+                ) WHERE position=1 ORDER BY created_at DESC, seq DESC
+            """, ids)
+            for decision in decisions:
+                rid = decision["review_item_id"]
+                latest[rid, decision["actor_type"]] = decision
+                latest.setdefault((rid, None), decision)
         queue = []
         for row in rows:
             item = dict(row)
-            item["latest_ai_suggestion"] = _decision_public(
-                _latest_decision_row(conn, item["item_id"], actor_type=ACTOR_AI)
-            )
-            item["latest_human_decision"] = _decision_public(
-                _latest_decision_row(conn, item["item_id"], actor_type=ACTOR_HUMAN)
-            )
-            item["latest_decision"] = _decision_public(_latest_decision_row(conn, item["item_id"]))
+            for actor, key in ((ACTOR_AI, "latest_ai_suggestion"), (ACTOR_HUMAN, "latest_human_decision"),
+                               (None, "latest_decision")):
+                item[key] = _decision_public(latest.get((item["item_id"], actor)))
             item["display_title"] = item.get("title") or item.get("pdf_display_name") or item["record_id"]
             queue.append(item)
     return queue
@@ -1553,17 +1610,24 @@ def add_human_decision(
     confidence: Any = None,
     metadata: dict[str, Any] | None = None,
     event_type: str = "human_decision_added",
+    expected_human_id: str | None = None,
+    _connection=None,
 ) -> dict[str, Any]:
     reviewer = _text(reviewer_id).strip()
     if not reviewer:
         raise WorkspaceError("reviewer_id is required for human decisions")
-    decision_value = _normalize_decision(decision, actor_type=ACTOR_HUMAN)
+    decision_value = _text(decision).strip().lower()
     if decision_value not in {DECISION_INCLUDE, DECISION_EXCLUDE, DECISION_MAYBE}:
         raise WorkspaceError("Human decision must be include, exclude, or maybe")
 
-    with workspace_connection(root) as conn:
+    with (workspace_connection(root) if _connection is None else nullcontext(_connection)) as conn:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
         item = conn.execute(
-            "SELECT item_id, stage FROM review_items WHERE item_id = ?",
+            """SELECT ri.item_id, ri.stage FROM review_items ri
+               JOIN records r ON r.record_id = ri.record_id
+               WHERE ri.item_id = ? AND r.is_active_for_screening = 1
+               AND (ri.scope_key NOT LIKE 'pdf:%' OR ri.pdf_id IS NOT NULL)""",
             (_text(review_item_id).strip(),),
         ).fetchone()
         if not item:
@@ -1571,7 +1635,11 @@ def add_human_decision(
         if not _reviewer_exists(conn, reviewer):
             raise WorkspaceError("Reviewer not found")
 
-        reason = _text(exclusion_reason_id).strip() or None
+        if expected_human_id is not None:
+            current = _latest_decision_row(conn, item["item_id"], actor_type=ACTOR_HUMAN)
+            if (current["decision_id"] if current else "") != expected_human_id:
+                raise ReviewConflict("The review changed. Reload it before saving.")
+        reason = (_text(exclusion_reason_id).strip() or None) if decision_value == DECISION_EXCLUDE else None
         if item["stage"] == REVIEW_STAGE_FULL_TEXT and decision_value == DECISION_EXCLUDE and not reason:
             raise WorkspaceError("Full-text exclude decisions require an exclusion reason")
         if reason and not _exclusion_reason_exists(conn, reason):
@@ -1620,28 +1688,35 @@ def accept_ai_suggestion(
     reviewer_id: str,
     rationale: str = "",
     exclusion_reason_id: str | None = None,
+    decision_id: str,
+    expected_human_id: str = "",
 ) -> dict[str, Any]:
     with workspace_connection(root) as conn:
+        conn.execute("BEGIN IMMEDIATE")
         latest_ai = _latest_decision_row(conn, _text(review_item_id).strip(), actor_type=ACTOR_AI)
-    if not latest_ai:
-        raise WorkspaceError("No AI suggestion is available for this review item")
-    if latest_ai["decision"] == DECISION_FAILED:
-        raise WorkspaceError("Failed AI suggestions cannot be accepted as final decisions")
-    decision = latest_ai["decision"] if latest_ai["decision"] in {
-        DECISION_INCLUDE,
-        DECISION_EXCLUDE,
-        DECISION_MAYBE,
-    } else DECISION_MAYBE
-    return add_human_decision(
-        root,
-        review_item_id=review_item_id,
-        reviewer_id=reviewer_id,
-        decision=decision,
-        rationale=rationale or "Accepted AI suggestion.",
-        exclusion_reason_id=exclusion_reason_id,
-        metadata={"accepted_ai_decision_id": latest_ai["decision_id"]},
-        event_type="ai_suggestion_accepted",
-    )
+        if not latest_ai:
+            raise WorkspaceError("No AI suggestion is available for this review item")
+        if not decision_id or latest_ai["decision_id"] != decision_id:
+            raise ReviewConflict("The AI suggestion changed. Reload it before accepting.")
+        if latest_ai["decision"] == DECISION_FAILED:
+            raise WorkspaceError("Failed AI suggestions cannot be accepted as final decisions")
+        decision = latest_ai["decision"] if latest_ai["decision"] in {
+            DECISION_INCLUDE,
+            DECISION_EXCLUDE,
+            DECISION_MAYBE,
+        } else DECISION_MAYBE
+        return add_human_decision(
+            root,
+            _connection=conn,
+            expected_human_id=expected_human_id,
+            review_item_id=review_item_id,
+            reviewer_id=reviewer_id,
+            decision=decision,
+            rationale=rationale or "Accepted AI suggestion.",
+            exclusion_reason_id=exclusion_reason_id,
+            metadata={"accepted_ai_decision_id": latest_ai["decision_id"]},
+            event_type="ai_suggestion_accepted",
+        )
 
 
 def override_decision(
@@ -1652,6 +1727,7 @@ def override_decision(
     decision: str,
     rationale: str = "",
     exclusion_reason_id: str | None = None,
+    expected_human_id: str | None = None,
 ) -> dict[str, Any]:
     return add_human_decision(
         root,
@@ -1660,6 +1736,7 @@ def override_decision(
         decision=decision,
         rationale=rationale,
         exclusion_reason_id=exclusion_reason_id,
+        expected_human_id=expected_human_id,
         event_type="human_decision_overridden",
     )
 
@@ -1870,6 +1947,8 @@ def get_decision_export_rows(root: str | Path, *, actor_type: str | None = None)
                 er.label AS exclusion_reason,
                 d.provider, d.model, d.prompt_hash, d.text_hash, d.cache_key,
                 d.automation_run_id, d.created_at,
+                json_extract(d.metadata_json, '$.accepted_ai_decision_id') AS accepted_ai_decision_id,
+                (SELECT display_name FROM reviewers WHERE reviewer_id = d.reviewer_id) AS reviewer_name,
                 ri.record_id, ri.pdf_id, ri.stage, ri.status AS current_status,
                 {_REVIEW_SCOPE_COLUMNS},
                 r.title, r.authors, r.year, r.journal, r.doi, r.record_origin,
@@ -1964,6 +2043,7 @@ def get_prisma_ready_counts(root: str | Path) -> dict[str, Any]:
             FROM review_items ri
             JOIN records r ON r.record_id = ri.record_id
             WHERE r.is_active_for_screening = 1
+              AND ri.status <> 'failed'
               AND EXISTS (
                   SELECT 1 FROM decisions d
                   WHERE d.review_item_id = ri.item_id
@@ -1978,24 +2058,38 @@ def get_prisma_ready_counts(root: str | Path) -> dict[str, Any]:
             (ACTOR_AI, ACTOR_HUMAN),
         ).fetchone()["count"]
         human_stage_decisions = _human_stage_decision_counts(conn)
-        failed_processing_items = conn.execute(
+        # A screening suggestion can be valid even when its extraction failed.
+        # Use the latest AI decision per active item, independent of human decisions.
+        processing = conn.execute(
             """
-            SELECT COUNT(*) AS count
+            SELECT ri.status, d.metadata_json
             FROM review_items ri
             JOIN records r ON r.record_id = ri.record_id
+            LEFT JOIN decisions d ON d.rowid = (
+                SELECT recent.rowid FROM decisions recent
+                WHERE recent.review_item_id = ri.item_id AND recent.actor_type = ?
+                ORDER BY recent.created_at DESC, recent.rowid DESC LIMIT 1
+            )
             WHERE r.is_active_for_screening = 1
-              AND ri.status = ?
+              AND (ri.scope_key NOT LIKE 'pdf:%' OR ri.pdf_id IS NOT NULL)
+              AND (ri.status = ? OR ri.stage = ?)
             """,
-            (REVIEW_STATUS_FAILED,),
-        ).fetchone()["count"]
+            (ACTOR_AI, REVIEW_STATUS_FAILED, REVIEW_STAGE_FULL_TEXT),
+        )
+        failed_processing_items = partial_extractions = failed_extractions = 0
+        for item in processing:
+            outcome = json.loads(item["metadata_json"] or "{}").get("extraction_status")
+            failed_processing_items += int(item["status"] == REVIEW_STATUS_FAILED or outcome == "failed")
+            failed_extractions += int(outcome == "failed")
+            partial_extractions += int(outcome == "partial")
 
     active_origins = counts.get("active_records_by_origin", {})
     origins = counts.get("records_by_origin", {})
     metric_counts = {
         "raw_imported_reference_rows": _available_count(
-            counts.get("raw_imported_records", 0),
-            "Sum of source record_count values for reference imports.",
-        ),
+            counts["input_reference_rows"], "Source rows before filtering out unusable references."),
+        "skipped_reference_rows": _available_count(
+            counts["skipped_reference_rows"], "Source entries missing a usable title."),
         "imported_reference_records": _available_count(
             origins.get(RECORD_ORIGIN_IMPORTED_REFERENCE, 0),
             "Workspace records whose origin is imported_reference, including inactive duplicates.",
@@ -2074,12 +2168,14 @@ def get_prisma_ready_counts(root: str | Path) -> dict[str, Any]:
         },
         "ai_only_unfinalized_suggestions": _available_count(
             ai_only_unfinalized,
-            "Active review items with at least one AI suggestion and no human final decision.",
+            "Active items with an actionable AI suggestion and no human final decision.",
         ),
         "failed_processing_items": _available_count(
             failed_processing_items,
-            "Active review items with failed status.",
+            "Active review items with a screening failure or failed extraction.",
         ),
+        "failed_extractions": _available_count(failed_extractions, "Latest full-text results with no usable extraction."),
+        "partial_extractions": _available_count(partial_extractions, "Latest full-text results requiring field review."),
     }
     return {
         "label": "PRISMA-ready counts",
@@ -2110,18 +2206,7 @@ def get_export_metadata(root: str | Path) -> dict[str, Any]:
                 """
             ).fetchall()
         ]
-        dedup_methods = {
-            row["dedup_method"] or DEDUP_METHOD_OTHER: row["count"]
-            for row in conn.execute(
-                """
-                SELECT dedup_method, COUNT(*) AS count
-                FROM records
-                WHERE duplicate_of_record_id IS NOT NULL
-                   OR is_active_for_screening = 0
-                GROUP BY dedup_method
-                """
-            ).fetchall()
-        }
+        dedup_methods = _dedup_stats(conn)["duplicate_records_by_method"]
         ai_models = [
             dict(row)
             for row in conn.execute(
@@ -3280,28 +3365,13 @@ def _record_id(record: dict[str, Any]) -> str:
         return existing
     source = "|".join(
         _text(record.get(key)).strip().lower()
-        for key in ("title", "doi", "year")
+        for key in ("title", "doi", "year", "authors", "abstract", "journal")
     )
     return hashlib.sha256(source.encode("utf-8")).hexdigest()[:12]
 
 
 def _dedup_doi(value: Any) -> str:
-    return _text(value).strip().lower()
-
-
-def _dedup_title(value: Any) -> str:
-    return re.sub(r"[^\w\s]", "", _text(value).lower()).strip()
-
-
-def _dedup_title_score(left: str, right: str) -> float:
-    try:
-        from thefuzz import fuzz
-
-        return float(fuzz.token_sort_ratio(left, right))
-    except ImportError:
-        from difflib import SequenceMatcher
-
-        return SequenceMatcher(None, " ".join(sorted(left.split())), " ".join(sorted(right.split()))).ratio() * 100
+    return normalize_doi(value)
 
 
 def _dedup_stats(conn: sqlite3.Connection) -> dict[str, Any]:

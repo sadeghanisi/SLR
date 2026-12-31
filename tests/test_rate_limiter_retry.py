@@ -374,12 +374,12 @@ def test_audit_ledger_records_exhausted_retry_failure_metadata(monkeypatch, tmp_
     result = auto.screen_article("paper text", "paper.pdf")
     events = [json.loads(line) for line in auto.audit_ledger.read_text(encoding="utf-8").splitlines()]
 
-    assert calls["count"] == 2
+    assert calls["count"] == 3
     assert result.decision == "Error"
-    assert "failed after 2 attempts" in result.reasoning
+    assert "failed after 3 attempts" in result.reasoning
     assert events[0]["status"] == "error"
     assert events[0]["final_status"] == "failed_retry_exhausted"
-    assert events[0]["retry_count"] == 1
+    assert events[0]["retry_count"] == 2
     assert events[0]["error_category"] == "rate_limit"
 
 
@@ -401,13 +401,13 @@ def test_cache_hit_does_not_call_limiter_or_llm(monkeypatch, tmp_path):
     _install_fake_openai_provider(monkeypatch, CountingProvider)
     auto = _automation(tmp_path, llm_provider="OpenAI", llm_model="gpt-manual")
 
-    first = auto.screen_article("paper text", "paper.pdf")
+    first = auto.screen_article("fresh paper text", "paper.pdf")
 
     def fail_if_called(operation):
         raise AssertionError("cache hit should not acquire limiter or call provider")
 
     auto.llm_manager.rate_limiter.run = fail_if_called
-    second = auto.screen_article("paper text", "paper.pdf")
+    second = auto.screen_article("fresh paper text", "paper.pdf")
 
     assert first.reasoning == "fresh"
     assert second.reasoning == "fresh"

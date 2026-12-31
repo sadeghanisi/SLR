@@ -19,7 +19,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
-from version import VERSION as __version__
+import version
+
+__version__ = version.VERSION
 from url_privacy import redact_url
 from atomic_files import atomic_open
 
@@ -124,7 +126,7 @@ class ProviderRateLimiter:
             return operation(), wait_seconds
         except Exception as exc:
             try:
-                setattr(exc, "rate_limit_wait_seconds", wait_seconds)
+                exc.rate_limit_wait_seconds = wait_seconds
             except Exception:
                 pass
             raise
@@ -133,6 +135,7 @@ class ProviderRateLimiter:
 
 
 _RATE_LIMITERS: Dict[str, ProviderRateLimiter] = {}
+_RATE_POLICIES: Dict[str, dict] = {}
 _RATE_LIMITERS_LOCK = threading.Lock()
 
 
@@ -140,6 +143,7 @@ def reset_rate_limiters_for_tests() -> None:
     """Reset shared limiter state for deterministic tests."""
     with _RATE_LIMITERS_LOCK:
         _RATE_LIMITERS.clear()
+        _RATE_POLICIES.clear()
 
 
 def get_provider_rate_limiter(
@@ -147,8 +151,13 @@ def get_provider_rate_limiter(
     *,
     min_interval: float,
     max_concurrency: int,
+    owner: object | None = None,
 ) -> ProviderRateLimiter:
     with _RATE_LIMITERS_LOCK:
+        policies = _RATE_POLICIES.setdefault(key, {})
+        policies[owner] = (min_interval, max_concurrency)
+        min_interval = max(interval for interval, _ in policies.values())
+        max_concurrency = min(concurrency for _, concurrency in policies.values())
         limiter = _RATE_LIMITERS.get(key)
         if limiter is None:
             limiter = ProviderRateLimiter(
@@ -434,6 +443,20 @@ def _model_ids(recommended_models: List[Any]) -> List[str]:
     return ids
 
 
+def check_local_endpoint(url: str) -> None:
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    endpoint = urlsplit(url)
+    host = endpoint.hostname or ""
+    try:
+        local = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        local = host == "localhost"
+    if not local or endpoint.scheme not in {"http", "https"} or endpoint.username is not None:
+        raise ValueError("Local providers require a loopback address. Select a custom endpoint for remote hosts.")
+
+
 def _join_url(base_url: str, endpoint: str) -> str:
     if endpoint.startswith("http://") or endpoint.startswith("https://"):
         return endpoint
@@ -640,7 +663,7 @@ class OpenAIProvider(LLMProvider):
             import openai
             self.client = openai.OpenAI(api_key=api_key, timeout=kwargs.get('timeout', 90), max_retries=0)
         except ImportError:
-            raise ImportError("Run: pip install openai")
+            raise ImportError("Run: pip install openai") from None
 
     def chat_completion_with_tokens(self, messages, temperature=0.05, max_tokens=4000, **kwargs):
         try:
@@ -668,7 +691,7 @@ class AnthropicProvider(LLMProvider):
             import anthropic
             self.client = anthropic.Anthropic(api_key=api_key, timeout=kwargs.get('timeout', 90), max_retries=0)
         except ImportError:
-            raise ImportError("Run: pip install anthropic")
+            raise ImportError("Run: pip install anthropic") from None
 
     def chat_completion_with_tokens(self, messages, temperature=0.05, max_tokens=4000, **kwargs):
         try:
@@ -863,6 +886,7 @@ class OllamaProvider(LLMProvider):
     ):
         super().__init__(api_key, model, **kwargs)
         self.base_url = (base_url or "http://localhost:11434").rstrip("/")
+        check_local_endpoint(self.base_url)
         self.timeout = kwargs.get("timeout", 180)
 
     def chat_completion_with_tokens(self, messages, temperature=0.05, max_tokens=4000, **kwargs):
@@ -881,6 +905,7 @@ class OllamaProvider(LLMProvider):
                 f"{self.base_url}/api/chat",
                 json=data,
                 timeout=self.timeout,
+                allow_redirects=False,
             )
             resp.raise_for_status()
             body = resp.json()
@@ -893,7 +918,7 @@ class OllamaProvider(LLMProvider):
 
     def get_available_models(self) -> List[str]:
         try:
-            resp = requests.get(f"{self.base_url}/api/tags", timeout=10)
+            resp = requests.get(f"{self.base_url}/api/tags", timeout=10, allow_redirects=False)
             resp.raise_for_status()
             discovered = LLMManager.parse_discovered_models("ollama_tags", resp.json())
             return discovered or _model_ids(PROVIDER_CATALOG["Ollama (Local)"]["recommended_models"])
@@ -922,6 +947,8 @@ class OpenAICompatibleProvider(LLMProvider):
         if not resolved_base_url:
             raise ValueError(f"Base URL is required for {self.display_name}.")
         self.base_url = resolved_base_url.rstrip("/")
+        if profile.get("privacy_level") == "local_only":
+            check_local_endpoint(self.base_url)
         self.timeout = kwargs.get("timeout", profile.get("timeout", 90))
         self.extra_headers = dict(profile.get("extra_headers", {}))
         self.extra_headers.update(kwargs.get("extra_headers", {}) or {})
@@ -945,6 +972,7 @@ class OpenAICompatibleProvider(LLMProvider):
                 headers=headers,
                 json=data,
                 timeout=self.timeout,
+                allow_redirects=False,
             )
             resp.raise_for_status()
             body = resp.json()
@@ -1048,15 +1076,25 @@ class LLMManager:
         self.rate_limit_min_interval = float(defaults.get("min_interval", 0.75))
         self.rate_limit_max_concurrency = int(defaults.get("max_concurrency", 1))
         self.rate_limit_key = self._build_rate_limit_key()
+        self._policy_owner = object()
         self.rate_limiter = get_provider_rate_limiter(
             self.rate_limit_key,
             min_interval=self.rate_limit_min_interval,
             max_concurrency=self.rate_limit_max_concurrency,
+            owner=self._policy_owner,
         )
         self.last_call_metadata: Dict[str, Any] = {}
         self._thread_local = threading.local()
 
     def close(self):
+        with _RATE_LIMITERS_LOCK:
+            policies = _RATE_POLICIES.get(self.rate_limit_key, {})
+            policies.pop(self._policy_owner, None)
+            if policies and _RATE_LIMITERS.get(self.rate_limit_key) is self.rate_limiter:
+                self.rate_limiter.configure(min_interval=max(p[0] for p in policies.values()),
+                                            max_concurrency=min(p[1] for p in policies.values()))
+            elif not policies:
+                _RATE_POLICIES.pop(self.rate_limit_key, None)
         closer = getattr(self.provider, 'close', None)
         if callable(closer):
             closer()
@@ -1175,7 +1213,7 @@ class LLMManager:
                 if delay > 0:
                     if stop_event is not None:
                         if stop_event.wait(delay):
-                            raise InterruptedError('Stopped by user')
+                            raise InterruptedError('Stopped by user') from None
                     else:
                         time.sleep(delay)
 
@@ -1216,7 +1254,7 @@ class LLMManager:
             raise ImportError(
                 "Run: pip install instructor>=1.2.0 "
                 "(required for structured output / anti-hallucination mode)"
-            )
+            ) from None
 
         pname = self.provider_name
         adapter = self.profile["adapter"]
@@ -1229,12 +1267,17 @@ class LLMManager:
                 base_url = getattr(self.provider, 'base_url', None)
                 if adapter == 'native_ollama':
                     base_url = base_url.rstrip('/') + '/v1'
+                client_options = {}
+                if self.profile.get("privacy_level") == "local_only":
+                    import httpx
+                    client_options["http_client"] = httpx.Client(follow_redirects=False, trust_env=False)
                 raw_client = openai.OpenAI(
                     api_key=self.provider.api_key or "ollama",
                     base_url=base_url,
                     timeout=getattr(self.provider, 'timeout', getattr(self.provider, 'config', {}).get('timeout', 90)),
                     max_retries=0,
                     default_headers=getattr(self.provider, 'extra_headers', None),
+                    **client_options,
                 )
                 try:
                     client = instructor.from_openai(raw_client)
@@ -1280,10 +1323,7 @@ class LLMManager:
                 "Falling back to JSON parse."
             )
 
-        try:
-            return self._execute_with_retry(operation, **retry_options)
-        except instructor.exceptions.InstructorRetryException as exc:
-            raise RuntimeError(f"instructor structured output failed: {exc}") from exc
+        return self._execute_with_retry(operation, **retry_options)
 
     @classmethod
     def get_supported_providers(cls) -> List[str]:
@@ -1404,7 +1444,9 @@ class LLMManager:
             if api_key:
                 headers["Authorization"] = f"Bearer {api_key}"
 
-        request_kwargs: Dict[str, Any] = {"timeout": timeout}
+        if profile.get("privacy_level") == "local_only":
+            check_local_endpoint(url)
+        request_kwargs: Dict[str, Any] = {"timeout": timeout, "allow_redirects": False}
         if headers:
             request_kwargs["headers"] = headers
         if params:

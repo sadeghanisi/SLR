@@ -14,7 +14,7 @@ import sys
 import json
 from pathlib import Path
 from datetime import datetime, timedelta
-import webbrowser
+
 import time
 import traceback
 from copy import deepcopy
@@ -23,13 +23,13 @@ from atomic_files import atomic_open
 from version import VERSION as __version__
 
 try:
-    from housing_enhanced import SystematicReviewAutomation, setup_logging
+    from housing_enhanced import SystematicReviewAutomation
     from advanced_config  import show_advanced_config
     from prompt_editor    import show_prompt_editor
     from ingestion import (
         parse_references, deduplicate, AbstractScreener,
         export_records_to_csv, export_records_to_excel,
-        DECISION_INCLUDE, DECISION_EXCLUDE, DECISION_FLAG, DECISION_ERROR,
+        DECISION_INCLUDE, DECISION_EXCLUDE, DECISION_FLAG,
     )
 except ImportError as e:
     import tkinter.messagebox as _mb
@@ -198,6 +198,7 @@ class SLRAutomationGUI:
         self.rate_limit_delay= tk.DoubleVar(value=1.0)
         self.parallel_proc   = tk.BooleanVar(value=True)
         self.cache_enabled   = tk.BooleanVar(value=True)
+        self.retain_text = tk.BooleanVar(value=False)
         self.two_stage       = tk.BooleanVar(value=False)
         self.llm_provider    = tk.StringVar(value="OpenAI")
         self.llm_model       = tk.StringVar(value="gpt-5.5")
@@ -605,11 +606,21 @@ class SLRAutomationGUI:
             self._set_status("Parsing reference file…", "PROC.TLabel")
             self.root.update_idletasks()
             records = parse_references(path)
-            self._ingest_records = records
-            self._ingest_dedup   = list(records)
-            self._ingest_results = []
+            skipped = len(getattr(records, "skipped", []))
+            known = {r["record_id"] for r in self._ingest_records}
+            for record in records:
+                base = record["record_id"]
+                suffix = 2
+                while record["record_id"] in known:
+                    record["record_id"] = f"{base}-{suffix}"
+                    suffix += 1
+                known.add(record["record_id"])
+            self._ingest_records.extend(records)
+            records = self._ingest_records
+            self._ingest_dedup = list(records)
+            self._ingest_dedup_stats = None
             self._ingest_tree.delete(*self._ingest_tree.get_children())
-            for i, r in enumerate(records):
+            for r in records:
                 self._ingest_tree.insert("", tk.END, iid=r["record_id"], values=(
                     r.get("title", "")[:120],
                     r.get("year", ""),
@@ -618,14 +629,14 @@ class SLRAutomationGUI:
                 ), tags=("pending",))
             n = len(records)
             self._ingest_stats_var.set(
-                f"✔ Parsed {n:,} records from {Path(path).name}  —  click ③ Deduplicate next."
+                f"{n:,} total records · {skipped} skipped in {Path(path).name}. Deduplicate next."
             )
             self._tree_hdr_var.set(f"Records ({n:,})")
             self._ingest_parse_btn.config(state=tk.NORMAL)
             self._ingest_dedup_btn.config(state=tk.NORMAL)
             self._ingest_screen_btn.config(state=tk.DISABLED)
             self._ingest_prog_var.set(0)
-            self._reset_count_chips()
+            self._refresh_ingest_decisions()
             self._set_status(f"Parsed {n:,} records — ready to deduplicate.")
         except Exception as exc:
             self._ingest_parse_btn.config(state=tk.NORMAL)
@@ -641,11 +652,11 @@ class SLRAutomationGUI:
         deduped, stats = deduplicate(self._ingest_records)
         self._ingest_dedup        = deduped
         self._ingest_dedup_stats  = stats
-        self._ingest_results      = []
+        # Retain historical AI results. Joins and counts use active record IDs.
 
         # Refresh tree
         self._ingest_tree.delete(*self._ingest_tree.get_children())
-        for i, r in enumerate(deduped):
+        for r in deduped:
             self._ingest_tree.insert("", tk.END, iid=r["record_id"], values=(
                 r.get("title", "")[:120],
                 r.get("year", ""),
@@ -663,7 +674,7 @@ class SLRAutomationGUI:
         self._ingest_dedup_btn.config(state=tk.NORMAL)
         self._ingest_screen_btn.config(state=tk.NORMAL)
         self._ingest_prog_var.set(0)
-        self._reset_count_chips()
+        self._refresh_ingest_decisions()
         self._set_status(
             f"Deduplication complete — {stats.total_after:,} unique records ready."
         )
@@ -681,6 +692,9 @@ class SLRAutomationGUI:
             return
 
         criteria = self._ingest_criteria.get(1.0, tk.END).strip()
+        if not criteria:
+            messagebox.showwarning("Missing criteria", "Enter the abstract screening criteria first.")
+            return
         total    = len(self._ingest_dedup)
 
         if not messagebox.askyesno(
@@ -740,7 +754,7 @@ class SLRAutomationGUI:
                 try:
                     mgr.close()
                 finally:
-                    self.message_queue.put(('ingest_done', partial, error))
+                    self.message_queue.put(('ingest_done', partial, error, screener.cancelled))
 
         self._ingest_thread = threading.Thread(target=_run, daemon=True)
         self._ingest_thread.start()
@@ -756,9 +770,25 @@ class SLRAutomationGUI:
         self._cnt_exc.set("Exclude: —")
         self._cnt_flag.set("Flag: —")
 
+    def _refresh_ingest_decisions(self):
+        ai = {r.record_id: r for r in self._ingest_results}
+        for row in self._ingest_dedup:
+            rid = row["record_id"]
+            result = ai.get(rid)
+            if not (row.get("human_override") or result):
+                continue
+            values = list(self._ingest_tree.item(rid, "values"))
+            human = row.get("human_override")
+            values[3:] = ([row["decision"], "", "Human override"] if human else
+                          [result.decision, result.confidence, result.rationale[:120]])
+            self._ingest_tree.item(rid, values=values, tags=(values[3].split()[0].lower(),))
+        self._update_count_chips()
+
     def _update_count_chips(self):
         from collections import Counter
-        counts = Counter(r.decision for r in self._ingest_results)
+        ai = {r.record_id: r.decision for r in self._ingest_results}
+        counts = Counter(r["decision"] if r.get("human_override") else ai.get(r["record_id"])
+                         for r in self._ingest_dedup)
         self._cnt_inc .set(f"Include: {counts.get('Include', 0):,}")
         self._cnt_exc .set(f"Exclude: {counts.get('Exclude', 0):,}")
         self._cnt_flag.set(f"Flag: {counts.get('Flag for Human Review', 0):,}")
@@ -771,7 +801,7 @@ class SLRAutomationGUI:
             self._ingest_sort_col = col
             self._ingest_sort_rev = False
 
-        col_idx = ("title", "year", "journal", "decision", "confidence", "rationale").index(col)
+
         items = [(self._ingest_tree.set(k, col), k)
                  for k in self._ingest_tree.get_children("")]
         items.sort(reverse=self._ingest_sort_rev,
@@ -786,15 +816,16 @@ class SLRAutomationGUI:
         iid = sel[0]
         vals = list(self._ingest_tree.item(iid, "values"))
         vals[3] = new_decision
+        vals[4:] = ["", "Human override"]
         tag = {DECISION_INCLUDE: "include", DECISION_EXCLUDE: "exclude",
                DECISION_FLAG: "flag"}.get(new_decision, "")
         self._ingest_tree.item(iid, values=vals, tags=(tag,))
-        # Update result list
-        for r in self._ingest_results:
-            if r.record_id == iid:
-                r.decision = new_decision
-                r.rationale = f"[Human override] {r.rationale}"
+        for record in self._ingest_dedup:
+            if record["record_id"] == iid:
+                record.update(human_override=True, decision=new_decision)
                 break
+        if hasattr(self, "_cnt_inc"):
+            self._update_count_chips()
 
     def _ingest_context_menu(self, event):
         row = self._ingest_tree.identify_row(event.y)
@@ -823,7 +854,7 @@ class SLRAutomationGUI:
         if res:
             dec_color = {DECISION_INCLUDE: "#27ae60", DECISION_EXCLUDE: "#c0392b",
                          DECISION_FLAG: "#e67e22"}.get(res.decision, "#555")
-            ttk.Label(frm, text=res.decision, foreground=dec_color,
+            ttk.Label(frm, text="AI suggestion · " + res.decision, foreground=dec_color,
                       font=("Segoe UI", 11, "bold")).grid(row=0, column=0, sticky=tk.W)
             ttk.Label(frm, text=f"Confidence: {res.confidence}  |  Rationale: {res.rationale}",
                       wraplength=670, foreground="#555"
@@ -943,6 +974,7 @@ class SLRAutomationGUI:
 
         ttk.Label(pf, text="Base URL:", style="H.TLabel").grid(row=4, column=0, sticky=tk.W, pady=(6, 0))
         self.url_entry = ttk.Entry(pf, textvariable=self.llm_base_url)
+        self.llm_base_url.trace_add("write", lambda *_: self.api_key.set(""))
         self.url_entry.grid(row=4, column=1, columnspan=2, sticky="ew", pady=(6, 0))
         Tooltip(self.url_entry, "Required for Ollama (http://localhost:11434) and custom endpoints.")
 
@@ -982,11 +1014,11 @@ class SLRAutomationGUI:
         ttk.Checkbutton(proc, text="Enable result caching (skip already-processed files)",
                         variable=self.cache_enabled).grid(row=1, column=0, columnspan=2, sticky=tk.W, pady=(4, 0))
 
-        ttk.Checkbutton(proc, text="Two-stage screening  (title/abstract → full-text — saves tokens)",
+        ttk.Checkbutton(proc, text="Two-stage screening  (opening excerpt → full text)",
                         variable=self.two_stage).grid(row=2, column=0, columnspan=2, sticky=tk.W, pady=(4, 8))
         Tooltip(proc.winfo_children()[-1],
-                "Stage 1 reads only the title/abstract (first 3,000 chars) and skips clearly\n"
-                "irrelevant papers before doing a full read. Recommended for large corpora.")
+                "The first pass screens the opening excerpt, which may include a cover page.\n"
+                "A likely exclusion or error stops the second pass. Both stages remain visible.")
 
         ttk.Label(proc, text="Max Workers:", style="H.TLabel").grid(row=3, column=0, sticky=tk.W)
         wf = ttk.Frame(proc)
@@ -1005,13 +1037,15 @@ class SLRAutomationGUI:
         self.rate_limit_delay.trace_add("write", lambda *_: self.delay_lbl.config(
             text=f"{self.rate_limit_delay.get():.1f}s"))
         Tooltip(df, "Delay between API calls. Increase if you hit rate-limit errors.")
+        ttk.Checkbutton(proc, text="Keep full paper text on disk for the viewer",
+                        variable=self.retain_text).grid(row=5, column=0, columnspan=2, sticky=tk.W)
 
         # Research Criteria
         crit = ttk.LabelFrame(right, text="Research Criteria & Extraction Fields", padding=10)
         crit.grid(row=1, column=0, sticky="ew", pady=(0, 8))
         crit.columnconfigure(0, weight=1)
 
-        self.criteria_status = tk.StringVar(value="Using default generic criteria")
+        self.criteria_status = tk.StringVar(value="Define eligibility criteria before starting")
         ttk.Label(crit, textvariable=self.criteria_status, style="Sub.TLabel").grid(
             row=0, column=0, columnspan=2, sticky=tk.W, pady=(0, 6))
 
@@ -1254,6 +1288,8 @@ class SLRAutomationGUI:
         from llm_interface import LLMManager
         p = self.llm_provider.get()
         info = LLMManager.get_provider_info().get(p, {})
+        self.api_key.set("")
+        self.llm_base_url.set(info.get("base_url") or "" if info.get("show_base_url") else "")
         models = LLMManager.get_models_for_provider(p)
 
         self.model_cb['values'] = models
@@ -1502,16 +1538,18 @@ class SLRAutomationGUI:
             messagebox.showerror("Error", f"Failed to open criteria editor:\n{e}")
 
     def _reset_prompts(self):
-        if messagebox.askyesno("Reset", "Reset to default generic criteria?"):
+        if messagebox.askyesno("Reset", "Clear the current eligibility criteria?"):
             self.screening_prompt  = None
             self.extraction_prompt = None
             self.extraction_fields = None
-            self.criteria_status.set("Using default generic criteria")
+            self.criteria_status.set("Define eligibility criteria before starting")
             self._log("Criteria reset to default", "INFO")
 
     def _show_adv(self):
         try:
-            result = show_advanced_config(self.root, self.advanced_config)
+            result = show_advanced_config(self.root, {
+                **self.advanced_config, "max_workers": self.max_workers.get(), "use_cache": self.cache_enabled.get(),
+            })
             if result:
                 self.advanced_config.update(result)
                 self.max_workers.set(result.get('max_workers', self.max_workers.get()))
@@ -1558,6 +1596,9 @@ class SLRAutomationGUI:
         return True
 
     def _start(self):
+        if not self.advanced_config.get("dry_run") and not (self.screening_prompt or "").strip():
+            messagebox.showwarning("Criteria required", "Define the eligibility criteria in Customize Criteria first.")
+            return
         if not self._validate():
             return
         if self.is_processing:
@@ -1574,6 +1615,7 @@ class SLRAutomationGUI:
             'pdf_folder': self.pdf_folder.get(),
             'output_folder': self.output_folder.get(),
             'cache_enabled': self.cache_enabled.get(),
+            'retain_text': self.retain_text.get(),
             'parallel_processing': self.parallel_proc.get(),
             'max_workers': self.max_workers.get(),
             'rate_limit_delay': self.rate_limit_delay.get(),
@@ -1679,7 +1721,9 @@ class SLRAutomationGUI:
                     res, cur, total = msg[1], msg[2], msg[3]
                     dec_tag = {"Include": "include", "Exclude": "exclude",
                                "Flag for Human Review": "flag", "Error": "error"}.get(res.decision, "alt")
-                    if hasattr(self, "_ingest_tree") and self._ingest_tree.exists(res.record_id):
+                    human = any(r["record_id"] == res.record_id and r.get("human_override")
+                                for r in self._ingest_dedup)
+                    if not human and hasattr(self, "_ingest_tree") and self._ingest_tree.exists(res.record_id):
                         vals = list(self._ingest_tree.item(res.record_id, "values"))
                         vals[3] = res.decision
                         vals[4] = f"{res.confidence:.0%}" if isinstance(res.confidence, float) else str(res.confidence)
@@ -1708,9 +1752,11 @@ class SLRAutomationGUI:
                     if hasattr(self, "_ingest_stop_btn"):
                         self._ingest_stop_btn.config(state=tk.DISABLED)
                     if hasattr(self, "_ingest_prog_var"):
-                        self._ingest_prog_var.set(100)
+                        self._ingest_prog_var.set(100 * len(self._ingest_results) / max(1, len(self._ingest_dedup)))
                     from collections import Counter
-                    counts = Counter(r.decision for r in self._ingest_results)
+                    final = {r.record_id: r.decision for r in self._ingest_results}
+                    counts = Counter(r["decision"] if r.get("human_override") else final.get(r["record_id"])
+                                     for r in self._ingest_dedup)
                     if hasattr(self, "_ingest_stats_var"):
                         self._ingest_stats_var.set(
                             f"\u2714 Done \u2014 {len(self._ingest_results):,} screened | "
@@ -1732,6 +1778,10 @@ class SLRAutomationGUI:
                         f"{counts.get('Exclude', 0)} excluded, "
                         f"{counts.get('Flag for Human Review', 0)} flagged."
                     )
+                    if len(msg) > 3 and msg[3]:
+                        message = f"Cancelled. {len(self._ingest_results)} of {len(self._ingest_dedup)} completed."
+                        self._ingest_stats_var.set(message)
+                        self._set_status(message)
                     if len(msg) > 2 and msg[2]:
                         self._set_status(msg[2], 'ERR.TLabel')
 
@@ -1823,7 +1873,9 @@ class SLRAutomationGUI:
             f"  Likely Exclude:   {p.get('excluded', 0)}\n"
             f"  Flagged:          {p.get('flagged', 0)}\n"
             f"  Errors:           {p.get('errors', 0)}\n"
-            f"  Data Extracted:   {p.get('extracted', 0)}\n\n"
+            f"  Complete extractions: {p.get('extracted', 0)}\n"
+            f"  Partial extractions:  {s.get('extraction_partial', 0)}\n"
+            f"  Failed extractions:   {s.get('extraction_failed', 0)}\n\n"
             f"Tokens used: {s.get('total_api_tokens', 0):,}\n"
             f"Time:        {s.get('total_processing_time', 0):.1f}s\n\n"
             f"Results saved to:\n  {results.get('screening_excel') or results.get('screening_csv', '')}"
@@ -1853,11 +1905,12 @@ class SLRAutomationGUI:
         self._apply_filter()
 
         # Update PRISMA line
-        inc = sum(1 for _, d, *_ in self._all_results if d == "Likely Include")
-        exc = sum(1 for _, d, *_ in self._all_results if d == "Likely Exclude")
-        flg = sum(1 for _, d, *_ in self._all_results if "Flag" in d)
+        final = {r.filename: r.decision for r in results}
+        inc = sum(d == "Likely Include" for d in final.values())
+        exc = sum(d == "Likely Exclude" for d in final.values())
+        flg = sum("Flag" in d for d in final.values())
         self.prisma_lbl.config(
-            text=f"Total: {len(self._all_results)}  |  "
+            text=f"Total: {len(final)}  |  "
                  f"Include: {inc}  |  Exclude: {exc}  |  Flagged: {flg}"
         )
 
@@ -1902,7 +1955,7 @@ class SLRAutomationGUI:
         fn = vals[0]
 
         screen_rec = next(
-            (r for r in self.automation_instance.screening_results if r.filename == fn), None
+            (r for r in self.automation_instance.screening_results if r.filename == fn and r.stage == vals[2]), None
         )
         if not screen_rec:
             return
@@ -2088,10 +2141,17 @@ class SLRAutomationGUI:
         if path:
             import csv
             headers = ["filename", "decision", "stage", "reasoning", "tokens", "time_s"]
-            with open(path, 'w', newline='', encoding='utf-8') as fh:
-                w = csv.writer(fh)
-                w.writerow(headers)
-                w.writerows(rows)
+            from spreadsheet_safety import csv_row
+            full = {(r.filename, r.stage): r for r in self.automation_instance.screening_results}
+            with atomic_open(path, 'w', newline='', encoding='utf-8') as fh:
+                writer = csv.DictWriter(fh, fieldnames=headers)
+                writer.writeheader()
+                for row in rows:
+                    item = full[(row[0], row[2])]
+                    writer.writerow(csv_row(dict(zip(headers, [
+                        item.filename, item.decision, item.stage, item.reasoning,
+                        item.api_tokens_used, item.processing_time,
+                    ], strict=True))))
             messagebox.showinfo("Exported", f"Saved {len(rows)} rows to:\n{path}")
 
     # ── Log helpers ──────────────────────────────────────────────────────────
@@ -2146,7 +2206,7 @@ class SLRAutomationGUI:
         try:
             dest = Path(path) if path else SETTINGS_FILE
             provider = self.llm_provider.get()
-            if provider != "Ollama (Local)":
+            if provider not in ("Ollama (Local)", "Custom OpenAI-Compatible", "LM Studio"):
                 self._api_key_persisted_securely = _save_api_key_to_secure_store(
                     provider,
                     self.api_key.get().strip(),
@@ -2170,23 +2230,36 @@ class SLRAutomationGUI:
         self.cache_enabled   .set(s.get('cache_enabled', True))
         self.two_stage       .set(s.get('two_stage', False))
         self.llm_provider    .set(s.get('llm_provider', 'OpenAI'))
-        self.llm_base_url    .set(s.get('llm_base_url', ''))
+
         self.screening_prompt  = s.get('screening_prompt')
         self.extraction_prompt = s.get('extraction_prompt')
         self.extraction_fields = s.get('extraction_fields')
         if 'advanced_config' in s:
             self.advanced_config.update(s['advanced_config'])
+            if "max_chars" in self.advanced_config:
+                self.advanced_config["max_text_chars"] = self.advanced_config["max_chars"]
         # Update criteria status label
         if self.screening_prompt or self.extraction_prompt:
             n = len(self.extraction_fields) if self.extraction_fields else 0
             self.criteria_status.set(f"Custom criteria · {n} extraction field(s) defined")
         self._on_provider_changed()
+        saved_url = s.get("llm_base_url", "")
+        if saved_url and self.llm_provider.get() == "Custom OpenAI-Compatible":
+            self.llm_base_url.set(saved_url)
+        elif saved_url and self.llm_provider.get() in ("LM Studio", "Ollama (Local)"):
+            from llm_interface import check_local_endpoint
+            try:
+                check_local_endpoint(saved_url)
+            except ValueError:
+                self._set_status("Discarded a nonlocal endpoint from the local provider settings.")
+            else:
+                self.llm_base_url.set(saved_url)
         # Restore saved model AFTER provider change (which resets to default)
         saved_model = s.get('llm_model', '')
         if saved_model:
             self.llm_model.set(saved_model)
         provider = self.llm_provider.get()
-        if provider != "Ollama (Local)":
+        if provider not in ("Ollama (Local)", "Custom OpenAI-Compatible", "LM Studio"):
             self.api_key.set(_load_api_key_from_secure_store(provider))
         if getattr(self, "_legacy_api_key_ignored", False):
             self._set_status("Legacy API key in settings.json was ignored; save settings to remove it.")
@@ -2377,7 +2450,7 @@ HARDWARE AND SYSTEM REQUIREMENTS
   For models >7B parameters: dedicated GPU with 8–16 GB VRAM
 """),
         "overview": ("""\
-Universal SLR / Scoping Review Assistant  —  v3.5.3
+Universal SLR / Scoping Review Assistant  —  v3.6.0
 ════════════════════════════════════════════════════════
 
 WHAT IS THIS TOOL?
@@ -4212,7 +4285,7 @@ Q: How do I report AI use in my methods section?
 ──────────────────────────────────────────────────
   Example text you can adapt:
   "Title and abstract screening was conducted using an AI-assisted
-  screening tool powered by [Provider] [Model] (v3.5.3). Criteria were
+  screening tool powered by [Provider] [Model] (v3.6.0). Criteria were
   defined a priori based on our PICO framework. All Include and Flag
   decisions were independently verified by [reviewer name(s)].
   Data extraction from included full texts applied a Quote-Then-Answer
@@ -4384,7 +4457,7 @@ About This Tool
 ═══════════════
 
 Universal SLR / Scoping Review Automation Tool
-Version 3.5.3
+Version 3.6.0
 
 REPOSITORY
 ───────────
@@ -4629,7 +4702,7 @@ understood, and accepted these terms.
 
 def main():
     root = tk.Tk()
-    app  = SLRAutomationGUI(root)
+    SLRAutomationGUI(root)
     root.resizable(True, True)
     root.update_idletasks()
     w, h = root.winfo_width(), root.winfo_height()

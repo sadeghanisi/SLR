@@ -25,12 +25,17 @@ TARGET_FILES = [
     ROOT / "COMPLETE_USER_GUIDE.md",
     ROOT / "docs" / "index.html",
     ROOT / "slr_gui.py",
+    ROOT / "CITATION.cff",
 ]
 
+# Only application-specific display fields. Never rewrite dependency versions or release history.
 VERSION_RE = re.compile(
-    r"(?<![A-Za-z0-9_.-])v?\d+\.\d+\.\d+(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?(?![A-Za-z0-9_.-])"
+    r'(?m)^(?P<prefix>version:\s*|[ \t]*"softwareVersion":\s*"|.*?badge/version-|'
+    r'Version `?|.*?as of version |.*?\[ v|.*?SLR_ASSISTANT</strong> v|'
+    r'.*?Review Assistant\s+—\s+v|.*?\[Model\] \(v|.*?vertical-align:middle">v|'
+    r'[ \t]*v(?=\d+\.\d+\.\d+.*&bull; MIT License))'
+    r'\d+\.\d+\.\d+(?:--?(?:beta|alpha|rc|dev)[A-Za-z0-9.-]*?)?(?=-blue\?|[^A-Za-z0-9.-]|$)'
 )
-SHIELDS_VERSION_RE = re.compile(r"\d+\.\d+\.\d+--[A-Za-z0-9.]+")
 
 
 def read_version() -> str:
@@ -46,17 +51,11 @@ def read_version() -> str:
 
 
 def sync_text(text: str, version: str) -> str:
-    tag = f"v{version}"
-    shields_version = version.replace("-", "--")
-
-    text = SHIELDS_VERSION_RE.sub(shields_version, text)
-
     def replace(match: re.Match[str]) -> str:
-        value = match.group(0)
-        prefix = text[max(0, match.start() - 16):match.start()].lower()
-        if prefix.endswith("python "):
-            return value
-        return tag if value.startswith("v") else version
+        prefix = match["prefix"]
+        if prefix.endswith("badge/version-"):
+            return prefix + version.replace("-", "--")
+        return prefix + version
 
     return VERSION_RE.sub(replace, text)
 

@@ -7,9 +7,7 @@
   <meta name="description" content="AI-powered systematic literature review automation for researchers.">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📄</text></svg>">
 
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,600;8..60,700&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+
   <link rel="stylesheet" href="/static/css/style.css">
 </head>
 <body>
@@ -242,7 +240,7 @@
     <!-- ─── Stage 2: Ingest ────────────────────────────────────────── -->
     <section class="stage" id="stage-ingest">
       <div class="stage-header">
-        <h1>Import & Screen References</h1>
+        <h1>Import &amp; Screen References</h1>
         <p class="stage-desc">Upload reference exports from databases, deduplicate, and screen abstracts with AI.</p>
       </div>
 
@@ -268,12 +266,13 @@
         <div class="pipe-step">
           <div class="pipe-step-header">
             <span class="pipe-num">B</span>
-            <h3>Parse & Deduplicate</h3>
+            <h3>Parse &amp; Deduplicate</h3>
           </div>
           <div class="pipe-step-body">
 <div class="action-bar">
               <button class="btn btn-secondary" id="parseBtn" disabled>Parse File</button>
               <button class="btn btn-secondary" id="dedupBtn" disabled>Deduplicate</button>
+              <button type="button" id="restoreDuplicates" class="btn btn-secondary" hidden>Review hidden duplicates</button>
             </div>
             <div class="stats-row" id="parseStats"></div>
             <div class="import-summary-panel" id="importSummaryPanel" style="display:none"></div>
@@ -406,7 +405,7 @@
             </div>
           </div>
           <div class="form-group">
-            <label class="checkbox-label" title="When enabled, the AI first does a fast abstract screen, then fully screens passing papers. Saves cost/time.">
+            <label class="checkbox-label" title="The first pass reads the opening excerpt. Likely exclusions and errors stop before full-text review. Both stages remain available.">
               <input type="checkbox" id="twoStageCheck">
               Two-stage screening
               <span class="help-icon">?</span>
@@ -415,9 +414,14 @@
           <div class="form-group">
             <label class="checkbox-label" title="Skips papers that were already successfully processed in previous runs.">
               <input type="checkbox" id="cacheCheck" checked>
-              Enable caching
+              Reuse cached model results
               <span class="help-icon">?</span>
             </label>
+          </div>
+          <div class="form-group">
+            <label class="checkbox-label"><input type="checkbox" id="retainPaperText"> Keep full paper text on disk</label>
+            <small>Text copies remain after deleting PDFs. Reports, decisions and quotes are stored separately.</small>
+            <button type="button" id="clearPaperText" class="btn btn-secondary btn-sm" hidden>Clear workspace text copies</button>
           </div>
           <div class="form-group">
             <label class="checkbox-label" title="Also process PDFs inside subfolders of the selected/uploaded PDF folder.">
@@ -460,7 +464,7 @@
       </div>
 
       <div class="card">
-        <h2 class="card-title">Screening & Extraction Criteria</h2>
+        <h2 class="card-title">Screening &amp; Extraction Criteria</h2>
         <div class="form-row">
           <div class="form-group form-half">
             <div class="label-enhance-row">
@@ -471,7 +475,7 @@
                 Enhance
               </button>
             </div>
-            <textarea id="pdfScreenPrompt" class="input-textarea" rows="8" placeholder="Your screening criteria for full-text papers..."></textarea>
+            <textarea id="pdfScreenPrompt" class="input-textarea" rows="8" required placeholder="Enter eligibility criteria. The paper will be inserted automatically, or use {text} once."></textarea>
             <div class="enhance-revert-bar" id="pdfScreenPromptRevertBar" style="display:none">
               <span class="enhance-revert-msg">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6L9 17l-5-5"/></svg>
@@ -573,7 +577,12 @@
           <span class="processing-count" id="processingExcluded">—</span>
           <span class="processing-label">Excluded</span>
         </div>
+        <div class="processing-node"><span class="processing-count" id="processingFlagged">—</span>
+          <span class="processing-label">Flagged</span></div>
+        <div class="processing-node"><span class="processing-count" id="processingFailed">—</span>
+          <span class="processing-label">Failed</span></div>
       </div>
+      <p id="extractionSummary" role="status"></p>
 
       <!-- Workspace human review queue -->
       <div class="card workspace-review-card" id="workspaceReviewCard" style="display:none">
@@ -613,6 +622,8 @@
           <div class="review-queue-meta" id="reviewQueueMeta"></div>
           <div class="review-queue-explanation" id="reviewQueueExplanation"></div>
           <div class="review-queue-showing" id="reviewQueueShowing">Showing 0 of 0 review items</div>
+          <button type="button" class="btn btn-sm btn-secondary" id="prevReviewPage" disabled>Previous</button>
+          <button type="button" class="btn btn-sm btn-secondary" id="nextReviewPage" disabled>Next</button>
         </div>
         <div class="table-wrap review-table-wrap">
           <table class="data-table review-table" id="reviewQueueTable">
@@ -667,7 +678,7 @@
             <input type="text" id="searchResults" class="input-text input-sm" placeholder="Search...">
           </div>
           <div class="card-actions">
-            <button class="btn btn-sm btn-primary" id="exportScreeningXlsx">Export .xlsx</button>
+            <button disabled class="btn btn-sm btn-primary" id="exportScreeningXlsx">Export .xlsx</button>
           </div>
         </div>
         <div class="table-wrap">
@@ -699,7 +710,7 @@
         <div class="card-header-row">
           <h3 class="card-title">Extracted Data</h3>
           <div class="card-actions">
-            <button class="btn btn-sm btn-primary" id="exportExtractionXlsx">Export .xlsx</button>
+            <button disabled class="btn btn-sm btn-primary" id="exportExtractionXlsx">Export .xlsx</button>
           </div>
         </div>
         <div class="table-wrap">
@@ -968,15 +979,15 @@
             <dd>Pause in seconds between sending papers to the AI (default: 1.0). Increase to 2.0–3.0 if you see "Too Many Requests" errors.</dd>
 
             <dt>Two-Stage Screening</dt>
-            <dd>The AI first does a fast abstract-level check. Only papers that pass this check proceed to full extraction. Saves significant cost when many papers are expected to be excluded.</dd>
+            <dd>The first pass reads an opening excerpt, which may contain a cover page. A likely exclusion or an error stops processing for that paper. The two stages appear separately for review. Counts refer to distinct files.</dd>
 
             <dt>Enable Caching</dt>
-            <dd>Skips files already successfully processed in a previous run. <strong>Always keep this enabled.</strong> If processing is interrupted, you can restart without re-paying for completed files.</dd>
+            <dd>Reuse verified model results when the exact paper, rendered messages and processing settings match. The separate full-text option keeps text copies on disk for the viewer.</dd>
           </dl>
 
           <h4>Screening Prompt &amp; Extraction Fields</h4>
-          <p><strong>Screening Prompt:</strong> Your inclusion/exclusion criteria written in plain language. The AI applies these to the full text of each paper. See the <em>Writing Criteria</em> tab for examples.</p>
-          <p><strong>Extraction Fields:</strong> One field name per line. The AI extracts this information from each included paper. Examples: <code>title</code>, <code>authors</code>, <code>study_design</code>, <code>sample_size</code>, <code>main_findings</code>.</p>
+          <p>Enter your eligibility criteria. SLR adds the paper excerpt automatically. You can place <code>{text}</code> once to control where it appears. Check any enhanced criteria before starting.</p>
+          <p>Enter one extraction field per line. Each reported value requires a quote that occurs in the supplied excerpt. Verify that the quote supports the answer. The offset is relative to the excerpt.</p>
 
           <h4>Processing Monitor</h4>
           <p>While processing runs, the monitor shows progress, decision counts (included / excluded / flagged), files per minute, and a live log. You can safely stop processing at any time — cached results are preserved.</p>

@@ -3,6 +3,14 @@
 
 **For Students, Researchers, and Professors — No Technical Background Required**
 
+### Reviewing evidence and incomplete results
+
+Screening shows a source excerpt when the proposed wording can be located. A warning means the excerpt could not be verified. Check the paper before accepting a suggestion. Even an exact text match can be irrelevant to the eligibility rule.
+
+An extraction marked **partial** retains the verified fields. Check the error column for unresolved fields. A blank unresolved field needs review. “Not reported” is the model's assessment of the supplied excerpt. Counts of complete extractions exclude partial rows. An included paper can have a failed extraction.
+
+For author order, link the PDF to a citation before processing. The converter uses page geometry for recognizable multi-column headers. First-author checks use family names from citations in surname-first format. Check complex layouts against the PDF.
+
 ---
 
 ## Table of Contents
@@ -1218,7 +1226,7 @@ These shortcuts work when the application window is in focus:
 
 **Token**: A unit of text processed by AI. Roughly 4 characters or ¾ of an English word. AI providers charge per token.
 
-**Two-Stage Processing**: An option where the AI first screens papers and then, for those that pass, performs detailed data extraction. Saves time and cost when many papers are expected to be excluded.
+**Two-stage processing** runs an opening excerpt through the screen first. An error or likely exclusion stops processing for that PDF. Check first-pass flags and exclusions against the source.
 
 **Model**: A specific version of an AI (e.g., gpt-5.4-mini is one model made by OpenAI). Different models have different capabilities and prices.
 
@@ -1236,7 +1244,7 @@ These shortcuts work when the application window is in focus:
 
 ---
 
-*This guide covers the tool's full functionality as of version 3.5.3*
+*This guide covers the tool's full functionality as of version 3.6.0*
 
 *For systematic reviews, always consult your institution's research methods guidance and report AI-assisted screening transparently in your methods section.*
 
@@ -1246,14 +1254,14 @@ These shortcuts work when the application window is in focus:
 
 The SLR Assistant includes a **browser-based web application** in the `WebApp/` folder. This is an alternative to the desktop GUI. Everything runs locally in your browser and on a Flask server bound to `127.0.0.1` on your own computer. It is not intended for public deployment, shared servers, or multi-user hosting.
 
-Version `3.5.3` includes a redesigned Workspace start screen and navigation, a persistent human review queue foundation, AI suggestions treated as non-final, human Include / Exclude / Maybe decisions as final, reference-list search and pagination, recent workspace cards, and workspace export bundles with PRISMA-ready counts and a methods disclosure draft generated from the workspace database. AI results are stored as suggestions; human decisions are stored separately as final decisions. The Web App also labels Workspace Mode versus Legacy Mode and explains filtered queue counts so large imports are not confused with small filtered review views.
+Version `3.6.0` includes a redesigned Workspace start screen and navigation, a persistent human review queue foundation, AI suggestions treated as non-final, human Include / Exclude / Maybe decisions as final, reference-list search and pagination, recent workspace cards, and workspace export bundles with PRISMA-ready counts and a methods disclosure draft generated from the workspace database. AI results are stored as suggestions; human decisions are stored separately as final decisions. The Web App also labels Workspace Mode versus Legacy Mode and explains filtered queue counts so large imports are not confused with small filtered review views.
 
 ### What Is Different About the Web App?
 
 | Feature | Desktop GUI | Web App |
 |---|---|---|
 | Interface | Tkinter window | Browser (any) |
-| Launch | `python slr_gui.py` | `python app.py` then open browser |
+| Launch | `python slr_gui.py` | `python -m WebApp.app` then open browser |
 | Workflow | Tab-based | 4-stage pipeline |
 | AI Enhance | Not available | One-click criteria improvement |
 | Workspace mode | Not changed | Local project folder with SQLite state |
@@ -1265,12 +1273,9 @@ Version `3.5.3` includes a redesigned Workspace start screen and navigation, a p
 
 ### 20.1 Launching the Web App
 
-**Step 1: Make sure Flask is installed**
+**Step 1. Install the project dependencies**
 
-Flask is required for the web app. If you set up using `setup.bat` or the standard `requirements.txt`, it should already be installed. If not:
-```
-pip install flask
-```
+From the repository root, run `setup.bat` on Windows or activate a virtual environment and run `python -m pip install -r requirements.txt`.
 
 **Step 2: Launch**
 
@@ -1283,9 +1288,8 @@ pip install flask
 2. Activate your virtual environment:
    - Windows: `.venv\Scripts\activate`
    - macOS/Linux: `source .venv/bin/activate`
-3. Navigate to the WebApp folder: `cd WebApp`
-4. Run: `python app.py`
-5. Open your browser and go to: **http://127.0.0.1:5000**
+3. In the project root, run `python -m WebApp.app`.
+4. Open [the local web application](http://127.0.0.1:5000).
 
 You should see the SLR Assistant web interface load in your browser. Keep the terminal window open — it is the server. Closing it will stop the app.
 
@@ -1404,16 +1408,19 @@ Drag PDF files onto the upload zone. After uploading, a **PDF file table** appea
 - **Parallel Processing**: Process multiple PDFs simultaneously (faster). Default: on.
 - **Max Workers**: Number of simultaneous processes (default: 3). Reduce to 1–2 if you see rate-limit errors.
 - **Rate Delay (s)**: Request spacing used to reduce provider rate-limit errors. Increase to 2-3 seconds for rate-sensitive providers, and reduce Max Workers if errors continue.
-- **Two-Stage Screening**: Fast screen first, then extract only from included papers. Saves cost when many papers are expected to be excluded.
-- **Enable Caching**: Skips files already processed in a previous run. **Always keep this on.**
+- **Two-stage screening** starts with an opening excerpt. A likely exclusion or error stops that paper before the full-text stage. Both stage decisions remain available for review. The processing counts use distinct files.
+- **Reuse cached model results** requires matching source text, exact rendered messages, provider, model and processing settings. Old cache entries use a different format and will miss.
+- **Keep full paper text on disk** is off initially. Turn it on only if you want an additional text copy for the viewer. To remove those copies from a workspace, use **Clear workspace text copies**. This covers the whole project, including text shared by several PDFs. The originals, saved results, quotes, exports and decision history remain.
+- **Attach PDF** on an imported reference links a new report to the reference. The generic upload area accepts independent reports. Check repeated file warnings and reconcile reports of the same study before reporting study counts.
+- **Review hidden duplicates** lists inactive records. Restore false matches there. A restored record stays separate when you run deduplication again.
 - **Include Subfolders**: Off by default. When enabled, PDFs inside nested folders are listed and processed using clear relative names such as `folder/Paper.pdf`.
 
 **Screening Prompt & Extraction Fields**
 
 Both text areas have an **Enhance** button that sends the current text to your AI and returns an improved, structured version. You can revert to the original text with one click.
 
-- **Screening Prompt**: Criteria for deciding whether each PDF should be included in the review.
-- **Extraction Fields**: One field name per line (e.g., `study_design`, `sample_size`, `key_findings`). The AI fills these in from each included paper.
+- **Screening prompt** requires eligibility criteria. Write plain instructions or place one `{text}` marker in the instructions to specify where the excerpt belongs.
+- **Extraction fields** accepts one field per line. Each response must contain both an answer and a matching source quote, or “Not reported” for both. The exported quote offsets refer to the actual excerpt. Check the original article to verify each inference. Failed extractions remain visible separately from successful ones.
 
 Click **Start Processing** to begin. The **Processing Monitor** shows live progress, counts by decision, files per minute, token usage, and a timestamped log.
 

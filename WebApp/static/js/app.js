@@ -83,6 +83,12 @@ reviewSummary: null,
 
   async function api(path, opts = {}) {
     const defaults = { headers: { "Content-Type": "application/json" } };
+    const scoped = (!path.startsWith("/api/workspaces/") || path === "/api/workspaces/close")
+      && path !== "/api/providers" && !(path === "/api/settings" && !opts.method);
+    const workspaceId = S.workspace?.workspace_id || "none";
+    if (scoped) {
+      defaults.headers["X-SLR-Workspace"] = workspaceId;
+    }
     if (opts.body && typeof opts.body === "object" && !(opts.body instanceof FormData)) {
       opts.body = JSON.stringify(opts.body);
     }
@@ -90,10 +96,14 @@ reviewSummary: null,
       delete defaults.headers["Content-Type"];
     }
     const resp = await fetch(path, { ...defaults, ...opts });
+    if (scoped && workspaceId !== (S.workspace?.workspace_id || "none")) {
+      throw new Error("The workspace changed while this request was pending.");
+    }
     if (!resp.ok && resp.headers.get("content-type")?.includes("json")) {
       const err = await resp.json();
       throw new Error(err.error || `HTTP ${resp.status}`);
     }
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     return resp;
   }
 
@@ -159,9 +169,54 @@ reviewSummary: null,
   // ═══════════════════════════════════════════════════════════════════════
   // Workspace shell
   // ═══════════════════════════════════════════════════════════════════════
+  const screenedById = new Map();
+
+  function resetProjectView() {
+    screenedById.clear();
+    S.reviewOffset = 0;
+    S.refState = { page: 1, perPage: 50, q: "" };
+    S.refFilePath = S.refFileName = S.pdfFolder = "";
+    S.refCount = S.pdfCount = S.refTotal = S.refFilteredTotal = 0;
+    S.lastQueueMeta = S.lastImportSummary = S.reviewSummary = null;
+    S.workspaceExports = [];
+    for (const id of ["refSearchInput", "refFileInput", "pdfFileInput", "decisionFilter",
+                      "searchResults", "reviewStageFilter", "reviewOriginFilter", "reviewStatusFilter", "screenCriteria", "pdfScreenPrompt", "extractionFields"]) {
+      const field = document.getElementById(id);
+      if (field) {
+        field.value = "";
+        delete field.dataset.enhanceOrig;
+      }
+    }
+    for (const id of ["refTableBody", "pdfTableBody", "processLog", "screenStats",
+                      "parseStats", "screenProgressText", "pdfUploadStatus", "reviewQueueBody"]) {
+      const element = document.getElementById(id);
+      if (element) element.replaceChildren();
+    }
+    $$(".enhance-revert-bar").forEach(bar => { bar.style.display = "none"; });
+    for (const id of ["parseBtn", "dedupBtn", "startScreenBtn", "startProcessBtn",
+                      "exportScreeningXlsx", "exportExtractionXlsx"]) {
+      document.getElementById(id).disabled = true;
+    }
+    $("#monitorCard").style.display = "none";
+    $("#screenProgressSection").style.display = "none";
+    $("#retainPaperText").checked = false;
+    $("#processProgressBar").style.width = "0%";
+    $("#processProgressText").textContent = "";
+    for (const id of ["kpiProcessed", "kpiInclude", "kpiExclude", "kpiFlag", "kpiTokens"]) {
+      document.getElementById(id).textContent = "0";
+    }
+    renderScreeningResults([]);
+    renderExtractionResults([]);
+    updateProcessingSummary([]);
+  }
+
 function updateWorkspaceUI(payload) {
     const isOpen = !!(payload && payload.is_open && payload.workspace);
+    const next = isOpen ? payload.workspace : null;
+    if (!!S.workspace !== !!next || S.workspace?.workspace_id !== next?.workspace_id) resetProjectView();
     S.workspace = isOpen ? payload.workspace : null;
+    $("#clearPaperText").hidden = !isOpen;
+    $("#restoreDuplicates").hidden = !isOpen || !next.counts?.inactive_duplicate_records;
 
     const nameEl = $("#workspaceName");
     const metaEl = $("#workspaceMeta");
@@ -579,6 +634,19 @@ function initWorkspace() {
       sel.innerHTML = S.providers.map((p) => `<option value="${p}">${p}</option>`).join("");
 
       sel.addEventListener("change", onProviderChange);
+    $("#baseUrlInput").addEventListener("input", () => {
+      $("#apiKeyInput").value = "";
+      S.config.api_key = "";
+      const info = S.info[$("#providerSelect").value] || {};
+      if (info.privacy_level === "local_only") {
+        let local = false;
+        try {
+          const u = new URL($("#baseUrlInput").value || info.base_url);
+          local = ["localhost", "[::1]"].includes(u.hostname) || /^127\.\d+\.\d+\.\d+$/.test(u.hostname);
+        } catch { /* Incomplete URL while typing. */ }
+        $("#providerInfo").textContent = local ? "Local only" : "Blocked. Enter a loopback URL or select a custom provider.";
+      }
+    });
       onProviderChange();
       renderProviderList();
     } catch (e) {
@@ -623,6 +691,8 @@ function initWorkspace() {
   function onProviderChange() {
     const p = $("#providerSelect").value;
     S.config.provider = p;
+    $("#apiKeyInput").value = "";
+    S.config.api_key = "";
 
     const modelSel = $("#modelSelect");
     const models = S.models[p] || [];
@@ -639,11 +709,8 @@ function initWorkspace() {
     const info = S.info[p] || {};
     const needsUrl = !!info.show_base_url;
     $("#baseUrlGroup").style.display = needsUrl ? "block" : "none";
-    if (needsUrl && !$("#baseUrlInput").value) {
-      $("#baseUrlInput").value = info.base_url || "";
-    } else if (!needsUrl) {
-      $("#baseUrlInput").value = "";
-    }
+    S.config.base_url = needsUrl ? info.base_url || "" : "";
+    $("#baseUrlInput").value = S.config.base_url;
 
     const infoHtml = [];
     if (info.privacy_label) {
@@ -898,6 +965,7 @@ function initWorkspace() {
         });
         const data = await resp.json();
         if (data.error) throw new Error(data.error);
+        screenedById.clear();
         S.refCount = data.count;
         const workspaceCounts = data.workspace && data.workspace.summary ? data.workspace.summary.counts || {} : {};
         S.lastImportSummary = {
@@ -910,7 +978,8 @@ function initWorkspace() {
           sourceCount: workspaceCounts.sources || 0,
           dedupRun: false,
         };
-stats.innerHTML = `<span class="stat-chip">${data.count} records found</span>`;
+        stats.innerHTML = `<span class="stat-chip">${data.count} imported · ${data.skipped_count || 0} skipped</span>`;
+        if (data.skipped_count) showToast("Skipped rows without titles: " + data.skipped.map(r => r.row).join(", "), "warning");
         $("#dedupBtn").disabled = false;
         $("#startScreenBtn").disabled = false;
         S.refState = { page: 1, perPage: S.refState.perPage || 50, q: "" };
@@ -930,7 +999,33 @@ stats.innerHTML = `<span class="stat-chip">${data.count} records found</span>`;
       setButtonLoading(btn, false);
     });
 
-    // Deduplicate
+    $("#restoreDuplicates").onclick = async () => {
+      try {
+        const res = await api("/api/references/duplicates");
+        const {items} = await res.json();
+        const list = $("#parseStats");
+        list.replaceChildren();
+        for (const item of items) {
+          const row = document.createElement("div");
+          row.textContent = [item.title, item.authors, item.year, item.doi,
+            "Matched to " + item.kept_title, item.method].filter(Boolean).join(" · ") + " ";
+          const restore = document.createElement("button");
+          restore.className = "btn btn-sm btn-secondary";
+          restore.textContent = "Restore";
+          restore.onclick = async () => {
+            try {
+              await api("/api/references/restore", {method:"POST", body:{record_id:item.record_id}});
+              screenedById.clear();
+              row.remove();
+              await refreshWorkspaceState();
+            } catch (error) { showToast(error.message, "error"); }
+          };
+          row.append(restore);
+          list.append(row);
+        }
+        if (!items.length) list.textContent = "No hidden records.";
+      } catch (error) { showToast(error.message, "error"); }
+    };
     $("#dedupBtn").addEventListener("click", async () => {
       const btn = $("#dedupBtn");
       const stats = $("#parseStats");
@@ -948,14 +1043,15 @@ stats.innerHTML = `<span class="stat-chip">${data.count} records found</span>`;
         if (data.workspace && data.workspace.summary) {
           updateWorkspaceUI({ is_open: true, workspace: data.workspace.summary });
         }
+        screenedById.clear();
         S.lastImportSummary = {
           ...(S.lastImportSummary || { filename: S.refFileName || "Reference file", recordsImported: s.total_before }),
           recordsImported: s.total_before,
           parsedRows: workspaceCounts.raw_imported_records ?? s.total_before,
           savedWorkspaceRecords: workspaceCounts.records ?? s.total_before,
           activeUniqueRecords: workspaceCounts.active_unique_records ?? s.total_after,
-          duplicateRecords: workspaceCounts.duplicate_records ?? (s.removed_doi + s.removed_fuzzy),
-          duplicates: s.removed_doi + s.removed_fuzzy,
+          duplicateRecords: workspaceCounts.duplicate_records ?? (s.removed_doi + s.removed_fuzzy + (s.removed_other || 0)),
+          duplicates: s.removed_doi + s.removed_fuzzy + (s.removed_other || 0),
           doiDuplicates: s.removed_doi,
           fuzzyDuplicates: s.removed_fuzzy,
           kept: s.total_after,
@@ -964,7 +1060,7 @@ stats.innerHTML = `<span class="stat-chip">${data.count} records found</span>`;
         };
         stats.innerHTML = `
           <span class="stat-chip">${s.total_before} imported</span>
-          <span class="stat-chip exclude">${s.removed_doi + s.removed_fuzzy} duplicates</span>
+          <span class="stat-chip exclude">${s.removed_doi + s.removed_fuzzy + (s.removed_other || 0)} duplicates</span>
           <span class="stat-chip include">${s.total_after} unique</span>
         `;
 renderImportSummary(S.lastImportSummary);
@@ -989,7 +1085,11 @@ renderImportSummary(S.lastImportSummary);
     try {
       const resp = await api(`/api/references/list?${params.toString()}`);
       const data = await resp.json();
+      if (st !== S.refState) return;
       S.refTotal = data.total || 0;
+      S.refCount = S.refTotal;
+      $("#dedupBtn").disabled = !S.refTotal;
+      $("#startScreenBtn").disabled = !S.refTotal || !$("#stopScreenBtn").disabled;
       S.refFilteredTotal = data.filtered_total != null ? data.filtered_total : data.total || 0;
       renderRefTable(data.records || [], data);
     } catch (e) {
@@ -1028,15 +1128,26 @@ renderImportSummary(S.lastImportSummary);
     if (emptyState) emptyState.style.display = "none";
     const startIdx = ((S.refState.page - 1) * S.refState.perPage);
     body.innerHTML = records.map((r, i) => `
-      <tr>
+      <tr data-record-id="${escHtml(r.record_id)}">
         <td>${startIdx + i + 1}</td>
-        <td class="cell-truncate">${escHtml(r.title)}</td>
+        <td>${escHtml(r.title)}${r.abstract ? `<details><summary>Abstract</summary>${escHtml(r.abstract)}</details>` : ""}
+          ${S.workspace ? '<button type="button" class="btn btn-sm btn-secondary attach-report" title="Upload and link a report to this reference">Attach PDF</button>' : ""}</td>
         <td class="cell-truncate">${escHtml(r.authors)}</td>
         <td>${escHtml(r.year)}</td>
         <td>${r.decision ? decisionBadge(r.decision) : "—"}</td>
         <td class="cell-truncate">${escHtml(r.rationale || "")}</td>
       </tr>
     `).join("");
+    for (const btn of body.querySelectorAll(".attach-report")) {
+      btn.addEventListener("click", () => {
+        const picker = document.createElement("input");
+        picker.type = "file";
+        picker.accept = ".pdf";
+        picker.onchange = () => uploadPdfs(picker.files, btn.closest("tr").dataset.recordId);
+        picker.click();
+      });
+    }
+    renderScreeningInRefTable();
     updateRefPager(meta);
   }
 
@@ -1130,6 +1241,7 @@ renderImportSummary(S.lastImportSummary);
           },
         });
         const started = await startResponse.json();
+        screenedById.clear();
         const expectedTotal = started.total;
         if (pollId) clearInterval(pollId);
 
@@ -1141,14 +1253,20 @@ renderImportSummary(S.lastImportSummary);
             updateScreenProgress(done, expectedTotal);
             renderScreeningInRefTable(data.results);
 
-            if (!data.active || done >= expectedTotal) {
+            if (!data.active) {
               clearInterval(pollId);
               setButtonLoading($("#startScreenBtn"), false);
               $("#stopScreenBtn").disabled = true;
               if (data.error) showToast(data.error, 'error');
+              if (data.cancelled) showToast(`Screening cancelled. ${done} of ${expectedTotal} completed.`, "info");
               if (S.workspace) await loadReviewQueue();
             }
-          } catch (e) { /* ignore polling errors */ }
+          } catch (e) {
+            clearInterval(pollId);
+            setButtonLoading($("#startScreenBtn"), false);
+            $("#stopScreenBtn").disabled = true;
+            showToast("Screening status unavailable. " + e.message, "error");
+          }
         }, 2000);
       } catch (e) {
         showToast("Screening failed: " + e.message, "error");
@@ -1159,10 +1277,8 @@ renderImportSummary(S.lastImportSummary);
 
     $("#stopScreenBtn").addEventListener("click", async () => {
       await api("/api/screening/stop", { method: "POST" });
-      if (pollId) clearInterval(pollId);
       $("#stopScreenBtn").disabled = true;
-      setButtonLoading($("#startScreenBtn"), false);
-      showToast("Screening stopped", "info");
+      showToast("Stopping screening after the current request.", "info");
     });
 
     $("#exportScreeningBtn").addEventListener("click", async () => {
@@ -1197,15 +1313,16 @@ renderImportSummary(S.lastImportSummary);
   }
 
   function renderScreeningInRefTable(results) {
-    if (!results || !results.length) return;
-    const rows = $$("#refTableBody tr");
-    results.forEach((r, i) => {
-      if (rows[i]) {
-        const cells = rows[i].querySelectorAll("td");
-        if (cells[4]) cells[4].innerHTML = decisionBadge(r.decision);
-        if (cells[5]) cells[5].innerHTML = escHtml(r.rationale || "");
-      }
-    });
+    if (results) {
+      screenedById.clear();
+      for (const result of results) screenedById.set(result.record_id, result);
+    }
+    for (const row of $$("#refTableBody tr[data-record-id]")) {
+      const result = screenedById.get(row.dataset.recordId);
+      if (!result && !results) continue;
+      row.cells[4].innerHTML = result ? decisionBadge(result.decision) : "—";
+      row.cells[5].textContent = result?.rationale || "";
+    }
   }
 
   // ═══════════════════════════════════════════════════════════════════════
@@ -1249,7 +1366,7 @@ renderImportSummary(S.lastImportSummary);
     });
   }
 
-  async function uploadPdfs(files) {
+  async function uploadPdfs(files, recordId = "") {
     const status = $("#pdfUploadStatus");
     const pdfs = Array.from(files).filter(f => f.name.toLowerCase().endsWith(".pdf"));
     if (!pdfs.length) { showToast("No PDF files selected", "error"); return; }
@@ -1258,6 +1375,7 @@ renderImportSummary(S.lastImportSummary);
 
     const fd = new FormData();
     pdfs.forEach(f => fd.append("files", f));
+    if (recordId) fd.append("record_id", recordId);
 
     try {
       const resp = await api("/api/pdfs/upload", { method: "POST", body: fd });
@@ -1284,6 +1402,7 @@ renderImportSummary(S.lastImportSummary);
       const includeSubfolders = $("#includeSubfoldersCheck").checked;
       const resp = await api(`/api/pdfs/list?include_subfolders=${includeSubfolders ? "1" : "0"}`);
       const data = await resp.json();
+      if (data.folder) S.pdfFolder = data.folder;
       renderPdfList(data.files || []);
     } catch (e) {
       console.error("Could not refresh PDF list:", e);
@@ -1297,6 +1416,7 @@ renderImportSummary(S.lastImportSummary);
     const emptyState = $("#pdfEmptyState");
 
     S.pdfCount = files.length;
+    $("#startProcessBtn").disabled = !files.length || !$("#stopProcessBtn").disabled;
     badge.textContent = files.length;
 
     if (!files.length) {
@@ -1308,10 +1428,16 @@ renderImportSummary(S.lastImportSummary);
     if (emptyState) emptyState.style.display = "none";
 
     card.style.display = "block";
+    const seenHashes = new Set(), repeats = new Set();
+    for (const f of files) {
+      if (f.sha256 && seenHashes.has(f.sha256)) repeats.add(f.sha256);
+      seenHashes.add(f.sha256);
+    }
     body.innerHTML = files.map((f, i) => `
       <tr>
         <td style="color:var(--ink-muted);font-family:var(--font-mono);font-size:0.8rem">${i + 1}</td>
-        <td class="pdf-filename">${escHtml(f.display_name || f.name)}</td>
+        <td class="pdf-filename">${escHtml(f.display_name || f.name)} ${f.record_id ? "· linked to " + escHtml(f.record_id) : ""}
+          ${repeats.has(f.sha256) ? "· identical file present" : ""}</td>
         <td class="pdf-size">${formatBytes(f.size)}</td>
         <td>
           <div style="display:flex;gap:var(--sp-2)">
@@ -1369,8 +1495,20 @@ renderImportSummary(S.lastImportSummary);
 
   function initProcessing() {
     let pollId = null;
+    $("#clearPaperText").onclick = async () => {
+      if (!S.workspace || !confirm("Remove all cached full text in this workspace, including text shared by multiple PDFs? Original PDFs, quotes and decisions will remain.")) return;
+      try {
+        const response = await api("/api/workspace/text-cache/clear", { method: "POST", body: {confirm: true} });
+        const data = await response.json();
+        showToast(`Removed ${data.count} text copies.`, "success");
+      } catch (error) { showToast(error.message, "error"); }
+    };
 
     $("#startProcessBtn").addEventListener("click", async () => {
+      if (!$("#pdfScreenPrompt").value.trim()) {
+        showToast("Enter the eligibility criteria before processing.", "error");
+        return;
+      }
       S.config.api_key = $("#apiKeyInput").value;
       S.config.provider = $("#providerSelect").value;
       S.config.model = getActiveModel();
@@ -1387,9 +1525,10 @@ renderImportSummary(S.lastImportSummary);
         pdf_folder: S.pdfFolder,
         parallel: $("#parallelCheck").checked,
         max_workers: parseInt($("#workersInput").value) || 3,
-        rate_delay: parseFloat($("#rateDelayInput").value) || 1.0,
+        rate_delay: Number($("#rateDelayInput").value || 1),
         two_stage: $("#twoStageCheck").checked,
         cache_enabled: $("#cacheCheck").checked,
+        retain_text: $("#retainPaperText").checked,
         include_subfolders: $("#includeSubfoldersCheck").checked,
         screening_prompt: $("#pdfScreenPrompt").value || undefined,
         extraction_fields: fields,
@@ -1424,7 +1563,9 @@ renderImportSummary(S.lastImportSummary);
             }
             if (!d.active) {
               clearInterval(pollId);
-              if (d.report_errors && d.report_errors.length) {
+              if (d.cancelled) {
+                logLine("Processing cancelled. Partial results retained.");
+              } else if (d.report_errors && d.report_errors.length) {
                 logLine("Processing completed, but report generation needs attention: " + d.report_errors.join("; "));
               } else {
                 logLine("Processing complete.");
@@ -1432,9 +1573,15 @@ renderImportSummary(S.lastImportSummary);
               setButtonLoading($("#startProcessBtn"), false);
               $("#stopProcessBtn").disabled = true;
               loadResults();
-              showToast(d.report_errors && d.report_errors.length ? "Processing complete with report warnings" : "Processing complete", d.report_errors && d.report_errors.length ? "error" : "success");
+              if (d.cancelled) showToast("Processing cancelled.", "info");
+              else showToast(d.report_errors && d.report_errors.length ? "Processing complete with report warnings" : "Processing complete", d.report_errors && d.report_errors.length ? "error" : "success");
             }
-          } catch (e) { /* ignore */ }
+          } catch (e) {
+            clearInterval(pollId);
+            setButtonLoading($("#startProcessBtn"), false);
+            $("#stopProcessBtn").disabled = true;
+            showToast("Processing status unavailable. " + e.message, "error");
+          }
         }, 2000);
       } catch (e) {
         logLine("Error: " + e.message);
@@ -1446,11 +1593,9 @@ renderImportSummary(S.lastImportSummary);
 
     $("#stopProcessBtn").addEventListener("click", async () => {
       await api("/api/processing/stop", { method: "POST" });
-      if (pollId) clearInterval(pollId);
       logLine("Stop requested...");
       $("#stopProcessBtn").disabled = true;
-      showToast("Processing stopped", "info");
-      setTimeout(() => { setButtonLoading($("#startProcessBtn"), false); }, 2000);
+      showToast("Stopping processing after the current request.", "info");
     });
   }
 
@@ -1501,6 +1646,8 @@ renderImportSummary(S.lastImportSummary);
 
   function reviewFilterQuery() {
     const params = new URLSearchParams();
+    params.set("offset", String(S.reviewOffset || 0));
+    params.set("limit", "50");
     const stage = $("#reviewStageFilter") ? $("#reviewStageFilter").value : "";
     const status = $("#reviewStatusFilter") ? $("#reviewStatusFilter").value : "";
     const origin = $("#reviewOriginFilter") ? $("#reviewOriginFilter").value : "";
@@ -1512,6 +1659,7 @@ renderImportSummary(S.lastImportSummary);
   }
 
   async function loadReviewQueue() {
+    if (arguments[0]?.type === "change") S.reviewOffset = 0;
     const card = $("#workspaceReviewCard");
     if (!card) return;
     if (!S.workspace) {
@@ -1523,6 +1671,12 @@ renderImportSummary(S.lastImportSummary);
       const resp = await api(`/api/workspace/review/queue${reviewFilterQuery()}`);
       const data = await resp.json();
       if (data.error) throw new Error(data.error);
+      if (!data.items?.length && S.reviewOffset) {
+        S.reviewOffset = 0;
+        return loadReviewQueue();
+      }
+      $("#prevReviewPage").disabled = !S.reviewOffset;
+      $("#nextReviewPage").disabled = (S.reviewOffset || 0) + 50 >= (data.total || 0);
       S.reviewSummary = data.summary || null;
       S.lastQueueMeta = data;
       if (S.workspace && data.workspace_counts) {
@@ -1579,7 +1733,10 @@ meta.innerHTML = [
 
     const showingEl = $("#reviewQueueShowing");
     if (showingEl) {
-      showingEl.textContent = `Showing ${formatNumber(visible)} of ${formatNumber(activeReviewItems)} review items`;
+      const first = (S.reviewOffset || 0) + 1;
+      showingEl.textContent = visible
+        ? `Showing ${first}–${first + visible - 1} of ${data.total} matching items (${activeReviewItems} active)`
+        : `No matching review items (${activeReviewItems} active)`;
     }
 
     const duplicateCopy = duplicateRecords
@@ -1661,9 +1818,11 @@ meta.innerHTML = [
       const hasHuman = human ? "1" : "0";
       const acceptDisabled = !ai || ai.decision === "failed" ? "disabled" : "";
       return `
-        <tr data-item="${escHtml(item.item_id)}" data-stage="${escHtml(item.stage)}" data-has-human="${hasHuman}">
+        <tr data-item="${escHtml(item.item_id)}" data-ai-id="${escHtml(ai?.decision_id || "")}" data-human-id="${escHtml(human?.decision_id || "")}" data-stage="${escHtml(item.stage)}" data-has-human="${hasHuman}">
           <td>
             <div class="review-item-title">${escHtml(title)}</div>
+            ${item.abstract ? `<details><summary>Read abstract</summary>${escHtml(item.abstract)}</details>` : ""}
+            ${item.pdf_relative_path && item.pdf_state === "available" ? `<a target="_blank" rel="noopener" href="/api/pdfs/file/${item.pdf_relative_path.split("/").slice(1).map(encodeURIComponent).join("/")}">Open PDF</a>` : ""}
             ${meta ? `<div class="review-item-meta">${escHtml(meta)}</div>` : ""}
             ${origin ? `<div class="review-item-meta"><span class="origin-badge ${escHtml(origin)}">${originLabel(origin)}</span></div>` : ""}
             ${origin === "pdf_only" ? `<div class="review-origin-note">This record was created from a PDF without imported reference metadata. It is usable in the review queue and counted separately from imported database/reference records.</div>` : ""}
@@ -1691,6 +1850,7 @@ meta.innerHTML = [
   }
 
   function clearReviewFilters() {
+    S.reviewOffset = 0;
     if ($("#reviewStageFilter")) $("#reviewStageFilter").value = "";
     if ($("#reviewStatusFilter")) $("#reviewStatusFilter").value = "";
     if ($("#reviewOriginFilter")) $("#reviewOriginFilter").value = "";
@@ -1717,10 +1877,12 @@ meta.innerHTML = [
       : (hasHuman ? "/api/workspace/review/override" : "/api/workspace/review/decision");
     const body = {
       review_item_id: itemId,
+        human_decision_id: row.dataset.humanId || "",
       rationale,
     };
     if (action !== "accept") body.decision = action;
-    if (reason) body.exclusion_reason_id = reason;
+      else body.decision_id = row.dataset.aiId;
+      if (reason && (action === "exclude" || action === "accept")) body.exclusion_reason_id = reason;
 
     setButtonLoading(button, true, "Saving...");
     try {
@@ -1736,6 +1898,8 @@ meta.innerHTML = [
   }
 
   function initReviewQueue() {
+    $("#prevReviewPage").onclick = () => { S.reviewOffset = Math.max(0, (S.reviewOffset || 0) - 50); loadReviewQueue(); };
+    $("#nextReviewPage").onclick = () => { S.reviewOffset = (S.reviewOffset || 0) + 50; loadReviewQueue(); };
     const stage = $("#reviewStageFilter");
     const filter = $("#reviewStatusFilter");
     const origin = $("#reviewOriginFilter");
@@ -1897,6 +2061,8 @@ meta.innerHTML = [
     $("#searchResults").addEventListener("input", filterResults);
 
     // Export buttons
+    $("#exportScreeningXlsx").disabled = true;
+    $("#exportExtractionXlsx").disabled = true;
     $("#exportScreeningXlsx").addEventListener("click", () => exportProcessing("screening"));
     $("#exportExtractionXlsx").addEventListener("click", () => exportProcessing("extraction"));
     initReviewQueue();
@@ -1909,7 +2075,9 @@ meta.innerHTML = [
       const data = await resp.json();
       renderScreeningResults(data.screening || []);
       renderExtractionResults(data.extraction || []);
-      updateProcessingSummary(data.screening || []);
+      updateProcessingSummary(data.screening || [], data);
+      $("#exportScreeningXlsx").disabled = !data.screening?.length || data.reports?.screening_excel?.exists === false;
+      $("#exportExtractionXlsx").disabled = !data.extraction?.length || data.reports?.extraction_excel?.exists === false;
       if (S.workspace) await loadReviewQueue();
       if (S.workspace) await loadWorkspaceExportsSummary();
     } catch (e) {
@@ -1971,30 +2139,41 @@ meta.innerHTML = [
     results.forEach((r) => {
       Object.keys(r.fields || {}).forEach((k) => allKeys.add(k));
     });
-    const keys = ["filename", ...allKeys];
+    const keys = ["filename", "status", "error", ...allKeys];
 
     head.innerHTML = keys.map((k) => `<th>${escHtml(k.replace(/_/g, " "))}</th>`).join("");
 
     body.innerHTML = results.map((r) => {
       const cells = keys.map((k) => {
-        const val = k === "filename" ? (r.display_filename || r.filename) : (r.fields || {})[k] || "";
+        const val = k === "filename" ? (r.display_filename || r.filename) :
+          ((k === "status" || k === "error") ? r[k] || "" : r.fields?.[k] ?? "");
         return `<td class="cell-truncate">${escHtml(String(val))}</td>`;
       });
       return `<tr>${cells.join("")}</tr>`;
     }).join("");
   }
 
-  function updateProcessingSummary(screening) {
-    if (!screening.length) return;
-    const total = screening.length;
-    let inc = 0, exc = 0;
-    screening.forEach((r) => {
+  function updateProcessingSummary(screening, data = {}) {
+    const finalRows = new Map(screening.map(r => [r.server_filename || r.filename, r]));
+    const total = finalRows.size;
+    let inc = 0, exc = 0, flags = 0, failed = 0;
+    finalRows.forEach((r) => {
       const d = (r.decision || "").toLowerCase();
       if (d.includes("include")) inc++;
       if (d.includes("exclude")) exc++;
+      if (d.includes("flag")) flags++;
+      if (d.includes("error") || d.includes("fail")) failed++;
     });
 
-    $("#processingIdentified").textContent = total;
+    $("#processingIdentified").textContent = data.counters?.total_files ?? data.summary?.prisma?.identified ?? total;
+    $("#processingFlagged").textContent = flags;
+    const extra = data.extraction || [];
+    const firstFlags = screening.filter(r => r.stage === "Title/Abstract" && r.decision?.startsWith("Flag")).length;
+    const errors = extra.filter(r => r.status === "failed").length;
+    const partial = extra.filter(r => r.status === "partial").length;
+    $("#processingFailed").textContent = data.counters?.failed ?? (failed + errors);
+    $("#extractionSummary").textContent = total ?
+      `Extraction · ${extra.length} attempted · ${extra.length - errors - partial} complete · ${partial} partial · ${errors} failed · ${total - extra.length} skipped · ${firstFlags} first-pass flags` : "";
     $("#processingScreened").textContent = total;
     $("#processingIncluded").textContent = inc;
     $("#processingExcluded").textContent = exc;
@@ -2095,7 +2274,7 @@ meta.innerHTML = [
       if (data.model) {
         setTimeout(() => { $("#modelSelect").value = data.model; }, 100);
       }
-      if (data.base_url) {
+      if (data.base_url && S.info[data.provider]?.show_base_url && S.info[data.provider]?.privacy_level !== "local_only") {
         $("#baseUrlInput").value = data.base_url;
       }
       if (data.custom_model) {
@@ -2116,7 +2295,7 @@ meta.innerHTML = [
         model: $("#modelSelect").value,
         custom_model: ($("#customModelInput").value || "").trim(),
         base_url: $("#baseUrlInput").value,
-        screening_criteria: $("#screenCriteria").value,
+          screening_criteria: S.workspace ? "" : $("#screenCriteria").value,
       };
       api("/api/settings", { method: "POST", body }).catch(() => {});
     };
@@ -2143,10 +2322,10 @@ meta.innerHTML = [
         if (revertBtn) {
           revertBtn.addEventListener("click", () => {
             const ta = $(`#${revertBtn.dataset.target}`);
-            const savedKey = `__enhance_orig_${revertBtn.dataset.target}`;
-            if (ta && ta.dataset[savedKey.replace("__enhance_orig_", "enhanceOrig")]) {
-              ta.value = ta.dataset[savedKey.replace("__enhance_orig_", "enhanceOrig")];
-              delete ta.dataset[savedKey.replace("__enhance_orig_", "enhanceOrig")];
+            if (ta && ta.dataset.enhanceOrig !== undefined) {
+              ta.value = ta.dataset.enhanceOrig;
+              delete ta.dataset.enhanceOrig;
+              ta.dispatchEvent(new Event("input", { bubbles: true }));
             }
             bar.style.display = "none";
           });
@@ -2172,13 +2351,13 @@ meta.innerHTML = [
         const model    = getActiveModel();
         const baseUrl  = $("#baseUrlInput").value.trim();
 
-        if (!provider || !apiKey) {
+        if (!provider || (!apiKey && S.info[provider]?.requires_api_key === true)) {
           showToast("Set up your AI provider in Stage 1 first.", "error");
           return;
         }
 
         // Save original for revert
-        ta.dataset.enhanceOrig = ta.value;
+        ta.dataset.enhanceOrig ??= ta.value;
         if (revertBar) revertBar.style.display = "none";
 
         // Loading state

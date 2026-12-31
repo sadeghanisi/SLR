@@ -675,7 +675,8 @@ def test_workspace_review_endpoints_accept_override_and_summary(isolated_webapp,
 
     accepted = client.post(
         "/api/workspace/review/accept-ai",
-        json={"review_item_id": item["item_id"], "rationale": "Accept AI"},
+        json={"review_item_id": item["item_id"], "rationale": "Accept AI",
+              "decision_id": queue["items"][0]["latest_ai_suggestion"]["decision_id"]},
     )
     assert accepted.status_code == 200
     assert accepted.get_json()["item"]["status"] == "included"
@@ -1117,7 +1118,7 @@ def test_workspace_processing_paths_are_scoped_and_api_paths_are_relative(isolat
             content_type="multipart/form-data",
         )
         assert upload.status_code == 200
-        start = client.post("/api/processing/start", json={"provider": "Fake", "api_key": "sk-not-stored"})
+        start = client.post("/api/processing/start", json={"screening_prompt": "Include adult studies", "provider": "Fake", "api_key": "sk-not-stored"})
         assert start.status_code == 200
         start_payload = start.get_json()
         assert set(start_payload) == PROCESSING_START_KEYS
@@ -1129,7 +1130,7 @@ def test_workspace_processing_paths_are_scoped_and_api_paths_are_relative(isolat
         client.post("/api/workspaces/close")
 
     assert len(instances) == 2
-    for root, instance, response in zip(roots, instances, responses):
+    for root, instance, response in zip(roots, instances, responses, strict=True):
         _assert_processing_results_shape(response)
         Path(instance.kwargs["output_folder"]).resolve().relative_to((root / "exports").resolve())
         Path(instance.kwargs["cache_folder"]).resolve().relative_to((root / "cache").resolve())

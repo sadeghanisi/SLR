@@ -56,6 +56,9 @@ def test_benchmark_suite_runs_with_external_http_blocked(monkeypatch, tmp_path):
     )
 
     assert results["metadata"]["no_external_api_calls"] is True
+    assert results["imported_abstracts"][0]["completed"] == 10
+    assert results["imported_abstracts"][0]["model_calls"] == 10
+    assert results["imported_abstracts"][0]["errors"] == 0
     assert report_path.exists()
     report = report_path.read_text(encoding="utf-8")
     assert "External API calls: none" in report

@@ -34,6 +34,7 @@ class ProcessingInput:
     workspace_run_name: str
     workspace_paths: dict
     output_folder: Path
+    manifest: dict | None = None
 
 
 def build_automation_config(
@@ -50,6 +51,7 @@ def build_automation_config(
         "pdf_folder": str(pdf_folder_path),
         "output_folder": str(output_folder),
         "cache_enabled": payload.get("cache_enabled", True),
+        "retain_text": payload.get("retain_text") is True,
         "parallel_processing": payload.get("parallel", True),
         "max_workers": payload.get("max_workers", 3),
         "rate_limit_delay": payload.get("rate_delay", 1.0),
@@ -92,7 +94,9 @@ def decision_bucket(decision: str) -> str:
     return "other"
 
 
-def processing_counters(screening_results: list[dict], total_files: int = 0) -> dict:
+def processing_counters(screening_results: list[dict], total_files: int = 0, extraction=()) -> dict:
+    screening_results = list({r.get("server_filename") or r.get("filename") or i: r
+                              for i, r in enumerate(screening_results)}.values())
     counters = {
         "total_files": total_files or len(screening_results),
         "processed_files": len(screening_results),
@@ -101,10 +105,15 @@ def processing_counters(screening_results: list[dict], total_files: int = 0) -> 
         "flagged": 0,
         "failed": 0,
     }
+    failed = {r.get("server_filename") or r.get("filename") for r in extraction
+              if r.get("status") == "failed"}
     for result in screening_results:
         bucket = decision_bucket(result.get("decision", ""))
-        if bucket in counters:
+        if bucket == "failed":
+            failed.add(result.get("server_filename") or result.get("filename"))
+        elif bucket in counters:
             counters[bucket] += 1
+    counters["failed"] = len(failed)
     return counters
 
 
@@ -154,6 +163,8 @@ def extraction_records(auto, *, display_names: dict) -> list[dict]:
             record = {
                 "filename": result.filename,
                 "fields": result.fields,
+                "status": getattr(result, "status", "success"),
+                "error": getattr(result, "error", ""),
                 "processing_time": round(result.processing_time, 2),
                 "api_tokens_used": result.api_tokens_used,
             }
@@ -289,7 +300,13 @@ def processing_payload(
     )
     extraction = extraction_records(auto, display_names=display_names)
     stats = dict(getattr(auto, "stats", {}))
-    counters = processing_counters(screening, stats.get("total_files", 0))
+    counters = processing_counters(screening, stats.get("total_files", 0), extraction)
+    extraction_failed = sum(r.get("status") == "failed" for r in extraction)
+    partial = sum(r.get("status") == "partial" for r in extraction)
+    complete = len(extraction) - extraction_failed - partial
+    stats.update(extraction_failed=extraction_failed, extraction_attempted=len(extraction),
+                 extraction_partial=partial, extraction_usable=complete,
+                 extraction_skipped=max(0, counters["processed_files"] - len(extraction)))
     stats.update({
         "total_files": counters["total_files"],
         "processed_files": counters["processed_files"],
@@ -309,7 +326,7 @@ def processing_payload(
         "stats": stats,
         "counters": counters,
         "screening_count": len(screening),
-        "extraction_count": len(extraction),
+        "extraction_count": complete,
         "reports": reports,
         "report_errors": processing_report_errors or [],
         "error": processing_error or "",
@@ -318,7 +335,7 @@ def processing_payload(
 
 
 def processing_export_path(auto, which: str, workspace_handle=None) -> Path | None:
-    attrs = ("extraction_excel", "screening_excel") if which == "extraction" else ("screening_excel",)
+    attrs = ("extraction_excel",) if which == "extraction" else ("screening_excel",)
     for attr in attrs:
         path_value = getattr(auto, attr, "")
         if not path_value:
@@ -337,28 +354,20 @@ def processing_export_path(auto, which: str, workspace_handle=None) -> Path | No
     return None
 
 
+def _registered_pdfs(handle):
+    return {workspace_service.workspace_pdf_api_name(row["relative_path"]): row
+            for row in workspace_store.list_pdf_metadata(handle.root)}
+
+
+def _verified_pdf(handle, row):
+    path = workspace_store.resolve_workspace_relative_path(
+        handle.root, row["relative_path"], subdir="pdfs", must_exist=True, require_file=True)
+    return workspace_store.sha256_file(path) == row["sha256"]
+
+
 def workspace_pdf_row_for_result(handle, result: dict) -> dict | None:
     filename = result.get("server_filename") or result.get("filename") or ""
-    display_filename = result.get("display_filename") or ""
-    rows = workspace_store.list_pdf_metadata(handle.root)
-    for row in rows:
-        if filename in {workspace_service.workspace_pdf_api_name(row['relative_path']), row['relative_path']}:
-            return row
-    # Display names and basenames are fallback hints, not identities.
-    candidates = {filename, Path(filename).name, display_filename}
-    matches = []
-    for row in rows:
-        api_name = workspace_service.workspace_pdf_api_name(row["relative_path"])
-        row_candidates = {
-            api_name,
-            Path(api_name).name,
-            row["relative_path"],
-            row["display_name"],
-            row["original_filename"],
-        }
-        if candidates & {item for item in row_candidates if item}:
-            matches.append(row)
-    return matches[0] if len(matches) == 1 else None
+    return _registered_pdfs(handle).get(filename)
 
 
 def processing_audit_metadata(auto) -> dict[tuple[str, str], dict]:
@@ -391,10 +400,26 @@ def persist_workspace_processing_suggestions(
     automation_run_id: str | None = None,
 ) -> None:
     audit_by_result = processing_audit_metadata(auto)
+    outcomes = {r["server_filename"]: r.get("status") for r in
+                extraction_records(auto, display_names=display_names)}
+    registered = _registered_pdfs(handle)
+    manifest = getattr(auto, "pdf_manifest", None)
+    staged = []
+    seen = set()
     for result in screening_records(auto, display_names=display_names):
-        pdf_row = workspace_pdf_row_for_result(handle, result)
-        if not pdf_row:
-            continue
+        name = result["server_filename"]
+        pdf_row = registered.get(name)
+        valid = (pdf_row and (manifest is None or manifest.get(name) == pdf_row)
+                 and _verified_pdf(handle, pdf_row))
+        if not valid:
+            if manifest is None:
+                continue
+            raise ValueError("A PDF was changed or removed during processing.")
+        staged.append((result, pdf_row))
+        seen.add(name)
+    if manifest is not None and not getattr(auto, "stop_event", threading.Event()).is_set() and seen != set(manifest):
+        raise ValueError("The processed PDF list differs from the submitted list.")
+    for result, pdf_row in staged:
         record_id = pdf_row.get("record_id") or workspace_store.ensure_record_for_pdf(
             handle.root,
             pdf_row["pdf_id"],
@@ -412,7 +437,7 @@ def persist_workspace_processing_suggestions(
             confidence=None,
             provider=provider_profile.get("provider") or audit.get("provider") or "",
             model=audit.get("model") or "",
-            prompt_hash=audit.get("prompt_hash") or "",
+            prompt_hash=audit.get("request_hash") or audit.get("prompt_hash") or "",
             text_hash=audit.get("text_hash") or result.get("text_hash") or "",
             cache_key=audit.get("cache_key") or "",
             automation_run_id=automation_run_id,
@@ -420,6 +445,11 @@ def persist_workspace_processing_suggestions(
                 "api_tokens_used": result.get("api_tokens_used"),
                 "processing_time": result.get("processing_time"),
                 "cache_hit": audit.get("cache_hit"),
+                "template_hash": audit.get("prompt_hash"),
+                "excerpt_hash": audit.get("excerpt_hash"),
+                "excerpt_chars": audit.get("excerpt_chars"),
+                "extraction_status": outcomes.get(result["server_filename"])
+                if stage == workspace_store.REVIEW_STAGE_FULL_TEXT else None,
             },
         )
 
@@ -463,7 +493,21 @@ def resolve_processing_input(
         except ValueError as exc:
             return None, ProcessingStartResult({"error": str(exc)}, 400)
 
-    pdf_count = len(upload_service.discover_pdf_files(pdf_folder_path, include_subfolders))
+    files = upload_service.discover_pdf_files(pdf_folder_path, include_subfolders)
+    pdf_count = len(files)
+    manifest = None
+    if workspace_handle:
+        manifest = {name: row for name, row in _registered_pdfs(workspace_handle).items()
+                    if include_subfolders or "/" not in name}
+        try:
+            actual = {path.relative_to(pdf_folder_path).as_posix() for path in files}
+            valid = (actual == set(manifest)
+                     and all(_verified_pdf(workspace_handle, row) for row in manifest.values()))
+        except (ValueError, OSError):
+            valid = False
+        if not valid:
+            return None, ProcessingStartResult(
+                {"error": "Missing, changed or unregistered PDFs. Reconcile the workspace before processing."}, 409)
     return ProcessingInput(
         pdf_folder_path=pdf_folder_path,
         include_subfolders=include_subfolders,
@@ -471,6 +515,7 @@ def resolve_processing_input(
         workspace_run_name=workspace_run_name,
         workspace_paths=workspace_paths,
         output_folder=output_folder,
+        manifest=manifest,
     ), None
 
 
@@ -491,7 +536,7 @@ def create_workspace_processing_run(
         run_id=run_name,
         run_type="full_text_processing",
         provider=payload.get("provider", "OpenAI"),
-        model=payload.get("model", ""),
+        model=getattr(auto, "llm_model", None) or payload.get("model", ""),
         base_url=payload.get("base_url", ""),
         input_count=pdf_count,
         metadata={
@@ -562,8 +607,11 @@ def run_processing_background(
                 workspace_handle.root,
                 automation_run_id or "",
                 status="cancelled" if state.stop_event.is_set() else "completed",
-                output_count=len(getattr(auto, "screening_results", [])),
+                output_count=len({r["server_filename"] for r in screening_records(auto, display_names={})}),
                 metadata={
+                    "failed_extractions": summary.get("statistics", {}).get("extraction_failed", 0),
+                    "partial_extractions": summary.get("statistics", {}).get("extraction_partial", 0),
+                    "retained_text": bool(getattr(auto, "retain_text", False)),
                     "reports": reports,
                     "summary": summary,
                     "report_errors": report_errors,
@@ -582,7 +630,7 @@ def run_processing_background(
                 workspace_handle.root,
                 automation_run_id or "",
                 status="failed",
-                output_count=len(getattr(auto, "screening_results", [])),
+                output_count=len({r["server_filename"] for r in screening_records(auto, display_names={})}),
                 metadata={"error": safe_error},
             )
         push_event("processing_error", {"error": safe_error})
@@ -633,6 +681,9 @@ def start_processing(
         if error:
             return error
 
+        criteria = payload.get("screening_prompt")
+        if not isinstance(criteria, str) or not criteria.strip():
+            return ProcessingStartResult({"error": "Enter eligibility criteria before processing PDFs."}, 400)
         reset_processing_state(state)
         config = build_automation_config(
             payload,
@@ -645,11 +696,20 @@ def start_processing(
 
         try:
             auto = automation_cls(**config)
+            auto.pdf_manifest = processing_input.manifest
+            auto.display_names = dict(session.get("pdf_display_names", {}))
+            if processing_input.manifest is not None:
+                auto.display_names.update({key: row["display_name"]
+                                           for key, row in processing_input.manifest.items()})
+                authors = {r["record_id"]: r["authors"] for r in
+                           workspace_store.load_records(workspace_handle.root, include_inactive=True)}
+                auto.linked_authors = {key: authors.get(row.get("record_id"), "")
+                                       for key, row in processing_input.manifest.items()}
             state.automation = auto
         except Exception as exc:
             return ProcessingStartResult(
                 {"error": workspace_service.workspace_safe_error(str(exc), workspace_handle)},
-                500,
+                400 if isinstance(exc, ValueError) else 500,
             )
 
         automation_run_id = create_workspace_processing_run(
@@ -720,7 +780,7 @@ def processing_status_payload(session: dict, workspace_handle=None) -> dict:
         )
 
     running = state.thread and state.thread.is_alive()
-    return processing_payload(
+    payload = processing_payload(
         auto,
         bool(running),
         display_names=session.get("pdf_display_names", {}),
@@ -731,6 +791,9 @@ def processing_status_payload(session: dict, workspace_handle=None) -> dict:
         workspace_handle=workspace_handle,
         workspace_relative_api_path=workspace_service.workspace_relative_api_path,
     )
+    if not running and state.stop_event.is_set():
+        payload.update(cancelled=True, status="cancelled")
+    return payload
 
 
 def processing_results_payload(session: dict, workspace_handle=None) -> dict:
@@ -757,7 +820,7 @@ def processing_results_payload(session: dict, workspace_handle=None) -> dict:
     return {
         "screening": screening,
         "extraction": extraction,
-        "counters": processing_counters(screening, stats.get("total_files", 0)),
+        "counters": processing_counters(screening, stats.get("total_files", 0), extraction),
         "reports": state.reports or processing_report_state(
             auto,
             workspace_handle,

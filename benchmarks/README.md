@@ -43,7 +43,9 @@ python benchmarks/run_benchmarks.py --include-large
 - Reference generation and deduplication for 10, 100, and 1000 synthetic records.
 - Optional 5000-record scenario with `--include-large`.
 - Screening and extraction cache-key generation overhead.
-- Mocked title/abstract screening with cache miss and cache hit runs.
+- Imported-reference screening through the application’s `AbstractScreener` with deterministic responses.
+- PDF opening-excerpt screening with cache miss and cache hit runs. The simulated decisions measure execution behavior only.
+- Peak traced memory over reference generation and deduplication measured in a single interval.
 - Mocked PDF-like text screening for small, medium, and large fabricated texts.
 - PDF discovery for direct folders, recursive subfolders, and duplicate basenames.
 - Provider/profile rate limiter behavior, retry metadata, and cache-hit limiter skip.

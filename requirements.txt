@@ -11,7 +11,8 @@ keyring>=24.0.0             # Store desktop API keys in the OS credential manage
 flask>=3.0.0                # Local-only browser UI served from WebApp/app.py
 
 # ── PDF Extraction ────────────────────────────────────────────────────────────
-pymupdf4llm>=0.0.4          # PRIMARY: PDF → Markdown (preserves reading order, tables, multi-column)
+pymupdf4llm==0.0.27         # Tested Markdown converter with importable Python module
+pymupdf==1.28.2
 pdfplumber>=0.10.0          # FALLBACK 1: multi-column aware plain-text extractor
 PyPDF2>=3.0.0               # FALLBACK 2: basic PDF text extractor
 

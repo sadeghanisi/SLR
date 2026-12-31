@@ -102,7 +102,7 @@ def test_pdf_processing_status_results_and_reports_use_canonical_results(isolate
     monkeypatch.setattr(isolated_webapp, "SystematicReviewAutomation", FakeProcessingAutomation)
     client = isolated_webapp.app.test_client()
 
-    response = client.post("/api/processing/start", json={"pdf_folder": str(pdf_dir)})
+    response = client.post("/api/processing/start", json={"screening_prompt": "Include adult studies", "pdf_folder": str(pdf_dir)})
     assert response.status_code == 200
     _processing_runtime(isolated_webapp).thread.join(timeout=2)
 
@@ -161,7 +161,7 @@ def test_webapp_pdf_subfolder_option_controls_list_and_processing_count(isolated
 
     response = client.post(
         "/api/processing/start",
-        json={"pdf_folder": str(pdf_dir), "include_subfolders": True},
+        json={"screening_prompt": "Include adult studies", "pdf_folder": str(pdf_dir), "include_subfolders": True},
     )
     assert response.status_code == 200
     assert response.get_json()["total"] == 2
@@ -191,7 +191,7 @@ def test_pdf_processing_missing_reports_are_exposed(isolated_webapp, monkeypatch
     monkeypatch.setattr(isolated_webapp, "SystematicReviewAutomation", MissingReportAutomation)
     client = isolated_webapp.app.test_client()
 
-    response = client.post("/api/processing/start", json={"pdf_folder": str(pdf_dir)})
+    response = client.post("/api/processing/start", json={"screening_prompt": "Include adult studies", "pdf_folder": str(pdf_dir)})
     assert response.status_code == 200
     _processing_runtime(isolated_webapp).thread.join(timeout=2)
 
@@ -216,7 +216,7 @@ def test_pdf_processing_background_exception_is_exposed(isolated_webapp, monkeyp
     monkeypatch.setattr(isolated_webapp, "SystematicReviewAutomation", ExplodingAutomation)
     client = isolated_webapp.app.test_client()
 
-    response = client.post("/api/processing/start", json={"pdf_folder": str(pdf_dir)})
+    response = client.post("/api/processing/start", json={"screening_prompt": "Include adult studies", "pdf_folder": str(pdf_dir)})
     assert response.status_code == 200
     _processing_runtime(isolated_webapp).thread.join(timeout=2)
 
@@ -264,7 +264,7 @@ def test_pdf_processing_counters_survive_one_failed_pdf_and_one_success(isolated
     monkeypatch.setattr(isolated_webapp, "SystematicReviewAutomation", PartialFailureAutomation)
     client = isolated_webapp.app.test_client()
 
-    response = client.post("/api/processing/start", json={"pdf_folder": str(pdf_dir)})
+    response = client.post("/api/processing/start", json={"screening_prompt": "Include adult studies", "pdf_folder": str(pdf_dir)})
     assert response.status_code == 200
     _processing_runtime(isolated_webapp).thread.join(timeout=2)
 

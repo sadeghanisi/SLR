@@ -414,11 +414,13 @@ def test_workspace_dedup_persists_doi_fuzzy_state_and_active_queue(tmp_path):
         {
             "record_id": "rec-fuzzy-1",
             "title": "Deep learning for screening records",
+            "authors": "Shared reviewer", "year": "2023",
             "abstract": "C",
         },
         {
             "record_id": "rec-fuzzy-2",
             "title": "Deep-learning for record screening",
+            "authors": "Shared reviewer", "year": "2023",
             "abstract": "D",
         },
     ]
@@ -747,7 +749,7 @@ def test_ai_suggestion_is_suggested_until_human_decision(tmp_path):
 def test_full_text_exclude_requires_reason_and_accept_override(tmp_path):
     root = _workspace_with_record(tmp_path)
     title_item = workspace_store.get_review_queue(root)[0]
-    workspace_store.add_ai_suggestion(
+    suggestion = workspace_store.add_ai_suggestion(
         root,
         record_id="rec-1",
         stage="title_abstract",
@@ -758,6 +760,7 @@ def test_full_text_exclude_requires_reason_and_accept_override(tmp_path):
     accepted = workspace_store.accept_ai_suggestion(
         root,
         review_item_id=title_item["item_id"],
+        decision_id=suggestion["latest_ai_suggestion"]["decision_id"],
         reviewer_id=workspace_store.DEFAULT_REVIEWER_ID,
     )
     assert accepted["status"] == "included"

@@ -1,0 +1,2 @@
+# Leave generated benchmark reports out of source downloads.
+benchmarks/BENCHMARK_REPORT.md export-ignore

@@ -54,7 +54,7 @@ It is not yet a full collaborative systematic review management platform. The cu
 - Completed in v3.4.x beta: benchmark suite and mocked benchmark report covering synthetic datasets, prompts, metrics, cache behavior, rate limiting, PDF discovery, and limitations.
 - Completed in v3.4.x beta: PDF subfolder behavior resolved with supported recursive PDF discovery and collision-safe relative display names.
 - Completed in v3.5.1-beta: Workspace Mode UX/navigation redesign, recent workspace cards, default workspace location, persistent references/PDF metadata, review queue, AI suggestions as non-final, human decisions as final, workspace dedup persistence, reference-list search/pagination, workspace-scoped exports/cache/audit, Workspace Exports, PRISMA-ready reporting data, and Methods Disclosure.
-- Remaining near-term release task: tag v3.5.1-beta after final metadata review.
+- The v3.5.3 release superseded the v3.5.1-beta tagging task.
 - Remaining near-term archive task: create a Zenodo archive after the release/tag is ready.
 - Remaining near-term publication task: finalize paper draft.
 - Optional near-term validation task: add a real-world benchmark using an open-access corpus with redistribution-compatible inputs.

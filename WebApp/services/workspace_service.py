@@ -31,7 +31,8 @@ def workspace_pdf_relative_path(api_name: str) -> str:
 
 
 def load_workspace_session_state(session: dict, handle) -> None:
-    session["references"] = workspace_store.load_records(handle.root)
+    session["reference_uploads"] = {}
+    session["references"] = workspace_store.load_references(handle.root)
     session["dedup_stats"] = None
     session["pdf_folder"] = WORKSPACE_PDF_TOKEN
     display_names = {}

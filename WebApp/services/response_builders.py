@@ -34,30 +34,28 @@ def workspace_review_queue_response(
     stage: str | None = None,
     status: str | None = None,
     origin: str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> dict:
     queue = workspace_store.get_review_queue(
         handle.root,
         stage=stage,
         status=status,
         record_origin=origin,
+        limit=limit, offset=offset,
     )
-    unfiltered_for_status = workspace_store.get_review_queue(
-        handle.root,
-        stage=stage,
-        record_origin=origin,
-    )
-    unfiltered_active_queue = workspace_store.get_review_queue(handle.root)
+    totals = workspace_store.queue_counts(handle.root, stage=stage, status=status, origin=origin)
     workspace_summary = workspace_store.get_workspace_summary(handle.root)
     review_summary = workspace_store.get_review_summary(handle.root)
     counts = workspace_summary.get("counts", {})
     active_origins = counts.get("active_records_by_origin", counts.get("records_by_origin", {}))
     return {
         "items": queue,
-        "total": len(queue),
+        "total": totals["filtered"],
         "visible_count": len(queue),
-        "total_count": len(unfiltered_for_status),
-        "active_review_item_count": len(unfiltered_active_queue),
-        "filter_scope_count": len(unfiltered_for_status),
+        "total_count": totals["scope"],
+        "active_review_item_count": totals["active"],
+        "filter_scope_count": totals["scope"],
         "current_filter": review_queue_filter_payload(stage, status, origin),
         "records_by_origin": active_origins,
         "active_records_by_origin": active_origins,

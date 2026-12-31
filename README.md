@@ -2,7 +2,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/version-3.5.3-blue?style=for-the-badge)](https://github.com/sadeghanisi/SLR/releases)
+[![Version](https://img.shields.io/badge/version-3.6.0-blue?style=for-the-badge)](https://github.com/sadeghanisi/SLR/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-yellow?style=for-the-badge&logo=python)](https://python.org)
 [![Providers](https://img.shields.io/badge/AI%20Providers-13-purple?style=for-the-badge)](#ai-provider-quick-reference)
@@ -49,8 +49,8 @@ Router profiles such as OpenRouter send paper text through an additional third p
 
 ### Reference Ingestion and Deduplication
 
-- Import RIS, BibTeX, CSV, and plain text reference files
-- Deduplicate with DOI matching and fuzzy title matching
+- Import RIS, RIS-formatted .txt files, BibTeX and CSV. Review skipped rows before deduplication.
+- Match DOI variants and typed arXiv BibTeX eprints. Fuzzy title matching checks bibliographic metadata. Use **Review hidden duplicates** in a workspace to restore a false match.
 - Optionally screen titles/abstracts before collecting full PDFs
 
 ### Workspace Mode and Human Review
@@ -72,14 +72,18 @@ When no workspace is open, the Web App remains in Legacy Mode for one-off runs. 
 ### Full-Text Processing and Extraction
 
 - PDF text extraction cascade: PyMuPDF4LLM, pdfplumber, then PyPDF2 fallback
-- Two-stage screening option: title/abstract-like pass, then full-text pass
-- Structured data extraction using configurable extraction fields
+- Optional two-stage screening with an opening excerpt followed by full-text assessment. A likely exclusion or error stops the second pass.
+- Structured extraction keeps verified fields when other fields fail. Check the error column on partial rows and confirm each excerpt supports the answer before using it.
 - JSON cache to avoid repeat LLM calls when the same inputs/configuration are reused
 - Excel, CSV, summary report, and audit ledger outputs
 
 ### Local-First Privacy and Safety
 
 - Desktop GUI and Web App are designed for local use on the researcher's own computer
+- Local profiles accept only loopback endpoints. Choose a custom profile for another host and enter its credentials after setting its URL.
+- Specify eligibility criteria before starting PDF screening. Plain text works in the web form. Custom templates may contain one `{text}` marker. Supply `--screening_prompt_file` when running the PDF CLI.
+- Use **Attach PDF** beside an imported reference to connect a report before processing. A stand-alone upload creates a PDF-only item. Counts of reports and records can differ from the number of studies.
+- Full paper text retention is opt-in in the desktop, browser and CLI. The separate **Clear workspace text copies** action removes cached text for the whole workspace. Original files, decisions, exported quotes and model result caches have independent lifetimes.
 - The Web App binds to `127.0.0.1` and is not intended for public deployment or multi-user hosting
 - Desktop GUI does not write API keys to `settings.json`
 - Web App does not write API keys to `webapp_settings.json`
@@ -108,7 +112,7 @@ The browser-based interface is located in `WebApp/`. It is a local-only UI for a
 | Local settings | Provider, model, Base URL, and criteria can persist; API keys are not saved |
 | AI processing run summary | Displays run-level identified, screened, included, excluded, flagged, and failed counts. These are not human-final PRISMA-ready counts |
 
-Version `3.5.3` includes a redesigned Workspace start screen and navigation, a persistent human review queue foundation, AI suggestions treated as non-final, human Include / Exclude / Maybe decisions as final, reference-list search/pagination with `Showing X of Y` copy, recent workspace cards, and workspace export generation for PRISMA-ready reporting data and a methods disclosure draft. AI suggestions are not final decisions in workspace mode; a human Include / Exclude / Maybe decision is required.
+Version `3.6.0` includes a redesigned Workspace start screen and navigation, a persistent human review queue foundation, AI suggestions treated as non-final, human Include / Exclude / Maybe decisions as final, reference-list search/pagination with `Showing X of Y` copy, recent workspace cards, and workspace export generation for PRISMA-ready reporting data and a methods disclosure draft. AI suggestions are not final decisions in workspace mode; a human Include / Exclude / Maybe decision is required.
 
 If the review queue shows fewer records than you imported, check the queue filters. For example, importing 900 references may still show only 5 queue rows when Status is set to Suggested, or when the origin filter is set to PDF-only records.
 
@@ -128,8 +132,7 @@ run.bat
 source .venv/bin/activate          # macOS / Linux
 .venv\Scripts\activate             # Windows
 
-cd WebApp
-python app.py
+python -m WebApp.app
 ```
 
 Then open `http://127.0.0.1:5000` in your browser. Keep it bound to localhost.
@@ -174,8 +177,7 @@ python slr_gui.py
 **Web App:**
 
 ```bash
-cd WebApp
-python app.py
+python -m WebApp.app
 ```
 
 Then open `http://127.0.0.1:5000`.
@@ -312,16 +314,7 @@ The repository includes a lightweight benchmark suite in `benchmarks/` for repro
 python benchmarks/run_benchmarks.py --quick
 ```
 
-Latest quick benchmark summary:
-
-- `python -m pytest -q` -> 136 tests passed.
-- `python benchmarks/run_benchmarks.py --quick` -> completed in 13.405 seconds.
-- No external API calls were made; mocked/fake providers only.
-- Fuzzy title deduplication was measured when `thefuzz` was installed.
-- Provider-level rate limiter maximum concurrency was verified.
-- Recursive PDF discovery and same-basename subfolder handling were verified.
-
-These are synthetic mocked engineering benchmarks. They do not measure real-world LLM screening quality, provider latency, token usage, cost, or availability.
+The offline checks use synthetic records and simulated providers. They cover deduplication, concurrency and PDF discovery. Evaluate model accuracy against your own review criteria before relying on suggestions.
 
 ---
 

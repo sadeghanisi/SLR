@@ -169,7 +169,7 @@ def _processing_runtime(app_module):
 
 
 def _same_identity(before, after) -> bool:
-    return all(left is right for left, right in zip(before, after))
+    return all(left is right for left, right in zip(before, after, strict=True))
 
 
 def _runtime_snapshot(app_module) -> dict:
@@ -319,7 +319,7 @@ def test_processing_start_constructor_failure_preserves_existing_automation(
     monkeypatch.setattr(isolated_webapp, "SystematicReviewAutomation", FailingInitAutomation)
     client = isolated_webapp.app.test_client()
 
-    response = client.post("/api/processing/start", json={"pdf_folder": str(pdf_dir)})
+    response = client.post("/api/processing/start", json={"screening_prompt": "Include adult studies", "pdf_folder": str(pdf_dir)})
 
     assert response.status_code == 500
     assert response.get_json() == {"error": "constructor failed"}
@@ -380,7 +380,7 @@ def test_processing_stop_sets_same_stop_event_passed_to_automation_config(
     monkeypatch.setattr(isolated_webapp, "SystematicReviewAutomation", BlockingAutomation)
     client = isolated_webapp.app.test_client()
 
-    start = client.post("/api/processing/start", json={"pdf_folder": str(pdf_dir)})
+    start = client.post("/api/processing/start", json={"screening_prompt": "Include adult studies", "pdf_folder": str(pdf_dir)})
     assert start.status_code == 200
     assert process_started.wait(timeout=1)
     assert captured["stop_event"] is _processing_runtime(isolated_webapp).stop_event
@@ -423,6 +423,7 @@ def test_workspace_processing_failure_finishes_run_failed_with_sanitized_metadat
     response = client.post(
         "/api/processing/start",
         json={
+            "screening_prompt": "Include adult studies",
             "provider": "Fake",
             "model": "fake-model",
             "api_key": SENSITIVE_SENTINELS[0],
@@ -486,7 +487,7 @@ def test_events_stream_emits_queued_event_and_stats_shape(isolated_webapp):
     assert stats["data"]["likely_include"] == 1
 
 
-def test_processing_export_extraction_prefers_extraction_excel_then_falls_back_to_screening(
+def test_processing_export_extraction_never_substitutes_screening(
     isolated_webapp,
     tmp_path,
 ):
@@ -512,8 +513,8 @@ def test_processing_export_extraction_prefers_extraction_excel_then_falls_back_t
 
     assert preferred.status_code == 200
     assert preferred_body == b"extraction preferred"
-    assert fallback.status_code == 200
-    assert fallback_body == b"screening fallback"
+    assert fallback.status_code == 404
+    assert b"screening fallback" not in fallback_body
 
 
 def test_processing_report_paths_remain_legacy_absolute_and_workspace_relative(
@@ -797,7 +798,7 @@ def test_second_processing_start_conflicts_and_stop_targets_first_job(
     screening = _screening_runtime(isolated_webapp)
     processing = _processing_runtime(isolated_webapp)
 
-    first = client.post("/api/processing/start", json={"pdf_folder": str(pdf_dir)})
+    first = client.post("/api/processing/start", json={"screening_prompt": "Include adult studies", "pdf_folder": str(pdf_dir)})
     first_thread = processing.thread
     assert first.status_code == 200
     assert process_started.wait(timeout=1)
@@ -811,7 +812,7 @@ def test_second_processing_start_conflicts_and_stop_targets_first_job(
         screening.thread, screening.stop_event, screening.progress,
         screening.results, screening.error,
     )
-    second = client.post("/api/processing/start", json={"pdf_folder": str(pdf_dir)})
+    second = client.post("/api/processing/start", json={"screening_prompt": "Include adult studies", "pdf_folder": str(pdf_dir)})
     second_thread = processing.thread
     state_unchanged = (
         second_thread is first_thread
@@ -839,7 +840,7 @@ def test_second_processing_start_conflicts_and_stop_targets_first_job(
     assert not first_thread.is_alive()
 
     process_started.clear()
-    third = client.post("/api/processing/start", json={"pdf_folder": str(pdf_dir)})
+    third = client.post("/api/processing/start", json={"screening_prompt": "Include adult studies", "pdf_folder": str(pdf_dir)})
     assert third.status_code == 200
     assert process_started.wait(timeout=1)
     client.post("/api/processing/stop")
@@ -888,7 +889,7 @@ def test_processing_start_conflicts_while_screening_is_active(
         processing.automation, processing.reports, processing.error,
     )
 
-    response = client.post("/api/processing/start", json={"pdf_folder": str(pdf_dir)})
+    response = client.post("/api/processing/start", json={"screening_prompt": "Include adult studies", "pdf_folder": str(pdf_dir)})
     second_thread = processing.thread
     state_unchanged = (
         second_thread is processing_snapshot[0]
@@ -945,7 +946,7 @@ def test_screening_start_conflicts_while_processing_is_active(
     screening = _screening_runtime(isolated_webapp)
     processing = _processing_runtime(isolated_webapp)
 
-    client.post("/api/processing/start", json={"pdf_folder": str(pdf_dir)})
+    client.post("/api/processing/start", json={"screening_prompt": "Include adult studies", "pdf_folder": str(pdf_dir)})
     processing_thread = processing.thread
     assert process_started.wait(timeout=1)
     stop_event = processing.stop_event
@@ -1013,11 +1014,11 @@ def test_processing_reservation_releases_after_worker_and_constructor_failures(
     client = isolated_webapp.app.test_client()
 
     construction_failure = client.post(
-        "/api/processing/start", json={"pdf_folder": str(pdf_dir)}
+        "/api/processing/start", json={"screening_prompt": "Include adult studies", "pdf_folder": str(pdf_dir)}
     )
-    worker_failure = client.post("/api/processing/start", json={"pdf_folder": str(pdf_dir)})
+    worker_failure = client.post("/api/processing/start", json={"screening_prompt": "Include adult studies", "pdf_folder": str(pdf_dir)})
     _join_processing_thread(isolated_webapp)
-    after_failure = client.post("/api/processing/start", json={"pdf_folder": str(pdf_dir)})
+    after_failure = client.post("/api/processing/start", json={"screening_prompt": "Include adult studies", "pdf_folder": str(pdf_dir)})
     _join_processing_thread(isolated_webapp)
 
     assert construction_failure.status_code == 500
@@ -1261,7 +1262,7 @@ def test_sequential_screening_and_processing_preserve_each_others_state(
     assert processing.error == ""
 
     processing_start = client.post(
-        "/api/processing/start", json={"pdf_folder": str(pdf_dir)}
+        "/api/processing/start", json={"screening_prompt": "Include adult studies", "pdf_folder": str(pdf_dir)}
     )
     processing.thread.join(timeout=2)
     processing_reports = processing.reports
@@ -1419,7 +1420,7 @@ def test_workspace_lifecycle_mutations_conflict_during_processing(
     other_id = other["workspace"]["workspace_id"]
     client.post("/api/workspaces/open", json={"workspace_id": current_id})
 
-    started = client.post("/api/processing/start", json={"provider": "Fake"})
+    started = client.post("/api/processing/start", json={"screening_prompt": "Include adult studies", "provider": "Fake"})
     processing = _processing_runtime(isolated_webapp)
     worker = processing.thread
     assert started.status_code == 200

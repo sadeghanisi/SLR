@@ -77,4 +77,4 @@ def test_old_settings_api_key_is_ignored_and_removed_on_save(tmp_path, monkeypat
     assert "api_key" not in saved
     assert saved["llm_provider"] == "OpenAI"
     assert saved["llm_model"] == "gpt-4o-mini"
-    assert saved["llm_base_url"] == "http://localhost:1234/v1"
+    assert saved["llm_base_url"] == ""  # Native OpenAI ignores unrelated saved endpoints.

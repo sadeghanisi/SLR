@@ -153,7 +153,9 @@ def _install_fake_google_genai(monkeypatch, response):
     class FakeClient:
         last = None
 
-        def __init__(self, api_key=None):
+        def __init__(self, api_key=None, http_options=None):
+            assert http_options["timeout"] > 0
+            assert http_options["retry_options"] == {"attempts": 1}
             self.api_key = api_key
             self.models = FakeModels()
             FakeClient.last = self

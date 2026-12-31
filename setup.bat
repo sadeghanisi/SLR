@@ -1,31 +1,17 @@
 @echo off
-echo ══════════════════════════════════════════════════════════════
-echo   Universal SLR Automation Tool — Quick Setup
-echo ══════════════════════════════════════════════════════════════
-echo.
-
-REM Check if Python is installed
-python --version >nul 2>&1
-if %errorlevel% neq 0 (
-    echo ERROR: Python is not installed or not in PATH.
-    echo Please install Python 3.10 or later from https://www.python.org/downloads/
-    echo Make sure to check "Add Python to PATH" during installation.
-    pause
-    exit /b 1
+setlocal
+cd /d "%~dp0" || exit /b 1
+python --version || goto failed
+if not exist ".venv\Scripts\python.exe" (
+    python -m venv .venv || goto failed
 )
+set "PY=.venv\Scripts\python.exe"
+"%PY%" -m pip install -r requirements.txt || goto failed
+"%PY%" -m pip check || goto failed
+"%PY%" -c "import tkinter, flask, pymupdf, pymupdf4llm, pdfplumber, openpyxl, WebApp.app, slr_gui; assert callable(pymupdf4llm.to_markdown)" || goto failed
+echo Setup complete. Run launch_gui.bat or WebApp\run.bat.
+exit /b 0
 
-REM Create virtual environment if it doesn't exist
-if not exist ".venv" (
-    echo Creating virtual environment...
-    python -m venv .venv
-)
-
-REM Activate and install
-call .venv\Scripts\activate.bat
-echo Installing all dependencies...
-pip install -r requirements.txt
-
-echo.
-echo Setup complete! Run launch_gui.bat to start the tool.
-echo.
-pause
+:failed
+echo Setup failed. Check the Python or installation error above.
+exit /b 1

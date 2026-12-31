@@ -16,8 +16,7 @@ from datetime import datetime
 from dataclasses import asdict
 from functools import wraps
 from urllib.parse import urlsplit
-from atomic_files import atomic_write_text
-from url_privacy import redact_url
+
 
 from flask import (
     Flask, render_template, request, jsonify, send_file, Response, stream_with_context
@@ -25,6 +24,8 @@ from flask import (
 
 # Parent directory contains the core modules
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from atomic_files import atomic_write_text
+from url_privacy import redact_url
 
 from llm_interface import LLMManager, test_provider_connection
 from ingestion import (
@@ -214,6 +215,15 @@ def _sanitize_settings(value):
     return redact_url(value)
 
 
+@app.before_request
+def check_workspace_identity():
+    supplied = request.headers.get("X-SLR-Workspace")
+    if supplied is not None:
+        handle = _current_workspace()
+        if supplied != (handle.workspace_id if handle else "none"):
+            return jsonify(error="The active workspace changed. Reload this page."), 409
+
+
 def _current_workspace():
     return workspace_service.current_workspace(session)
 
@@ -301,11 +311,8 @@ def _review_queue_filter_payload(stage: str | None, status: str | None, origin: 
     return response_builders.review_queue_filter_payload(stage, status, origin)
 
 
-def _persist_workspace_abstract_suggestion(handle, result, *, criteria: str, provider: str, model: str) -> None:
-    record = next(
-        (item for item in session.get("references", []) if item.get("record_id") == result.record_id),
-        {},
-    )
+def _persist_workspace_abstract_suggestion(handle, result, *, record, prompt_hash, run_id,
+                                            provider: str, model: str) -> None:
     text_fingerprint = "\n".join([
         record.get("title", "") or result.title or "",
         record.get("abstract", "") or "",
@@ -319,7 +326,8 @@ def _persist_workspace_abstract_suggestion(handle, result, *, criteria: str, pro
         confidence=result.confidence,
         provider=provider,
         model=model,
-        prompt_hash=_hash_text(criteria),
+        prompt_hash=prompt_hash,
+        automation_run_id=run_id,
         text_hash=_hash_text(text_fingerprint),
         metadata={
             "tokens": result.tokens,
@@ -405,8 +413,8 @@ IMPROVEMENT RULES
      cannot be reliably assessed; a human must decide.
 5. Include a note: when in doubt, flag for review rather than exclude.
 6. Use specific, unambiguous language. Remove vague phrasing.
-7. If the input is very sparse, expand it into a complete, well-structured full-text \
-   screening prompt based on the topic implied by the text.
+7. Preserve the supplied eligibility rules and dates. Never invent missing criteria. If the user
+included a {text} marker, preserve it once. The program supplies the paper and output schema.
 
 OUTPUT FORMAT — return only the ready-to-use screening prompt.\
 """,
@@ -449,7 +457,7 @@ def api_enhance():
 
     if not content:
         return jsonify({"error": "Nothing to enhance — the field is empty."}), 400
-    if not provider or not api_key:
+    if not provider or (not api_key and LLMManager.get_provider_info().get(provider, {}).get("requires_api_key") is True):
         return jsonify({"error": "Configure your AI provider in Stage 1 first."}), 400
     if ftype not in _ENHANCE_SYSTEM_PROMPTS:
         return jsonify({"error": f"Unknown field type: {ftype}"}), 400
@@ -592,6 +600,8 @@ def api_workspace_review_queue():
             stage=stage,
             status=status,
             origin=origin,
+            limit=max(1, min(200, request.args.get("limit", 50, type=int))),
+            offset=max(0, request.args.get("offset", 0, type=int)),
         ))
     except WorkspaceError as e:
         return jsonify({"error": str(e)}), 400
@@ -606,11 +616,14 @@ def api_workspace_review_decision():
             handle.root,
             review_item_id=d.get("review_item_id") or d.get("item_id") or "",
             reviewer_id=d.get("reviewer_id") or workspace_store.DEFAULT_REVIEWER_ID,
+            expected_human_id=d.get("human_decision_id"),
             decision=d.get("decision") or "",
             rationale=d.get("rationale") or "",
             exclusion_reason_id=d.get("exclusion_reason_id") or None,
         )
         return jsonify({"item": item, "summary": workspace_store.get_review_summary(handle.root)})
+    except workspace_store.ReviewConflict as e:
+        return jsonify({"error": str(e)}), 409
     except WorkspaceError as e:
         return jsonify({"error": str(e)}), 400
 
@@ -624,10 +637,14 @@ def api_workspace_review_accept_ai():
             handle.root,
             review_item_id=d.get("review_item_id") or d.get("item_id") or "",
             reviewer_id=d.get("reviewer_id") or workspace_store.DEFAULT_REVIEWER_ID,
+            decision_id=d.get("decision_id") or "",
+            expected_human_id=d.get("human_decision_id") or "",
             rationale=d.get("rationale") or "",
             exclusion_reason_id=d.get("exclusion_reason_id") or None,
         )
         return jsonify({"item": item, "summary": workspace_store.get_review_summary(handle.root)})
+    except workspace_store.ReviewConflict as e:
+        return jsonify({"error": str(e)}), 409
     except WorkspaceError as e:
         return jsonify({"error": str(e)}), 400
 
@@ -641,11 +658,14 @@ def api_workspace_review_override():
             handle.root,
             review_item_id=d.get("review_item_id") or d.get("item_id") or "",
             reviewer_id=d.get("reviewer_id") or workspace_store.DEFAULT_REVIEWER_ID,
+            expected_human_id=d.get("human_decision_id"),
             decision=d.get("decision") or "",
             rationale=d.get("rationale") or "",
             exclusion_reason_id=d.get("exclusion_reason_id") or None,
         )
         return jsonify({"item": item, "summary": workspace_store.get_review_summary(handle.root)})
+    except workspace_store.ReviewConflict as e:
+        return jsonify({"error": str(e)}), 409
     except WorkspaceError as e:
         return jsonify({"error": str(e)}), 400
 
@@ -760,6 +780,9 @@ def api_parse_references():
         records = parse_references(str(ref_path))
         payload = {
             "count": len(records),
+            "input_count": getattr(records, "rows", len(records)),
+            "skipped_count": len(getattr(records, "skipped", [])),
+            "skipped": getattr(records, "skipped", []),
             "sample": records[:5],
         }
         handle = _current_workspace()
@@ -775,14 +798,37 @@ def api_parse_references():
                 "record_count": persisted["record_count"],
                 "summary": handle.public_summary(),
             }
-            session["references"] = workspace_store.load_records(handle.root)
+            session["references"] = workspace_store.load_references(handle.root)
         else:
             session['references'] = records
         session['dedup_stats'] = None
         runtime_state.screening(session).clear()
         return jsonify(payload)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/references/duplicates")
+def hidden_references():
+    if not _current_workspace():
+        return jsonify(items=[])
+    return jsonify(items=workspace_store.hidden_references(_current_workspace().root))
+
+
+@app.route("/api/references/restore", methods=["POST"])
+@_input_mutation
+def restore_reference():
+    try:
+        handle = _require_workspace()
+        workspace_store.restore_reference(handle.root, (request.json or {}).get("record_id"))
+        session["references"] = workspace_store.load_references(handle.root)
+        session["dedup_stats"] = None
+        runtime_state.screening(session).clear()
+        return jsonify(restored=True)
+    except WorkspaceError as exc:
+        return jsonify(error=str(exc)), 400
 
 
 @app.route("/api/references/deduplicate", methods=["POST"])
@@ -793,12 +839,13 @@ def api_deduplicate():
     d = request.json or {}
     threshold = d.get("threshold", 90)
     handle = _current_workspace()
+    runtime_state.screening(session).clear()
     if handle:
         result = workspace_store.apply_reference_deduplication(
             handle.root,
             fuzzy_threshold=threshold,
         )
-        session["references"] = workspace_store.load_records(handle.root)
+        session["references"] = workspace_store.load_references(handle.root)
         session["dedup_stats"] = result["stats"]
         return jsonify({
             "stats": result["stats"],
@@ -889,9 +936,23 @@ def api_start_screening():
         )
         workspace_handle = _current_workspace()
         persistence_errors = []
+        batch = list(session["references"])
+        records_by_id = {r["record_id"]: r for r in batch}
+        effective_model = getattr(getattr(llm, "provider", None), "model", None) or model
+        run_id = None
 
         def _run():
+            nonlocal run_id
             try:
+                if workspace_handle:
+                    run_id = workspace_store.create_automation_run(
+                        workspace_handle.root, run_type="abstract_screening",
+                        provider=provider, model=effective_model, base_url=d.get("base_url") or "",
+                        input_count=len(batch), metadata={
+                            "criteria_sha256": _hash_text(criteria),
+                            "template_sha256": _hash_text(getattr(screener, "SCREENING_PROMPT", "")),
+                            "temperature": 0.05, "max_tokens": 300,
+                        })
                 def _cb(result, idx, total):
                     screening.results.append(asdict(result))
                     if workspace_handle:
@@ -899,9 +960,11 @@ def api_start_screening():
                             _persist_workspace_abstract_suggestion(
                                 workspace_handle,
                                 result,
-                                criteria=criteria,
+                                record=records_by_id[result.record_id],
+                                prompt_hash=getattr(screener, "request_hashes", {}).get(result.record_id, ""),
+                                run_id=run_id,
                                 provider=provider,
-                                model=model,
+                                model=effective_model,
                             )
                         except Exception as exc:
                             persistence_errors.append(exc)
@@ -913,7 +976,7 @@ def api_start_screening():
                         "title": result.title[:120],
                     })
 
-                screener.screen_all(session["references"], criteria, callback=_cb)
+                screener.screen_all(batch, criteria, callback=_cb)
                 if persistence_errors:
                     raise RuntimeError('Workspace suggestions not persisted')
                 _push_screening("screening_done", {"total": len(screening.results)})
@@ -921,6 +984,16 @@ def api_start_screening():
                 screening.error = "Screening failed"
                 _push_screening('screening_error', {'error': screening.error})
             finally:
+                try:
+                    if run_id:
+                        workspace_store.finish_automation_run(
+                            workspace_handle.root, run_id,
+                            status="failed" if screening.error else (
+                                "cancelled" if screening.stop_event.is_set() else "completed"),
+                            output_count=len(screening.results) - len(persistence_errors),
+                            metadata={"failed_items": sum(row.get("decision") == "Error" for row in screening.results)})
+                except Exception:
+                    screening.error = "Unable to finalize screening history."
                 try:
                     closer = getattr(llm, 'close', None)
                     if callable(closer):
@@ -970,6 +1043,8 @@ def api_screening_results():
     }
     if _truthy(request.args.get('status')):
         payload.update(active=bool(state.thread and state.thread.is_alive()), error=state.error)
+        if state.stop_event.is_set() and not payload["active"]:
+            payload.update(cancelled=True, status="cancelled")
     return jsonify(payload)
 
 
@@ -1000,7 +1075,10 @@ def api_export_screening():
         stats_obj = None
         if session["dedup_stats"]:
             from ingestion import DeduplicationStats
-            stats_obj = DeduplicationStats(**session["dedup_stats"])
+            stats_obj = DeduplicationStats(**{
+                key: session["dedup_stats"].get(key, 0)
+                for key in DeduplicationStats.__dataclass_fields__
+            })
         export_records_to_excel(session["references"], results_objs, str(path), stats=stats_obj)
 
     return send_file(str(path), as_attachment=True)
@@ -1043,6 +1121,7 @@ def upload_pdfs():
                         relative_path,
                         original_filename=item["original_filename"],
                         display_name=item["original_filename"],
+                        record_id=request.form.get("record_id") or None,
                         _connection=conn,
                     )
                     saved.append(pdf_meta)
@@ -1116,7 +1195,7 @@ def list_pdfs():
             if not include_subfolders and "/" in api_name:
                 continue
             try:
-                target = workspace_store.resolve_workspace_relative_path(
+                workspace_store.resolve_workspace_relative_path(
                     handle.root,
                     row["relative_path"],
                     subdir="pdfs",
@@ -1132,6 +1211,7 @@ def list_pdfs():
                 "path": api_name,
                 "sha256": row["sha256"],
                 "pdf_id": row["pdf_id"],
+                "record_id": row["record_id"],
             })
         return jsonify({
             "files": files,
@@ -1242,6 +1322,10 @@ def serve_pdf(filename):
             return jsonify({"error": "File not found"}), 404
         except WorkspaceError:
             return jsonify({"error": "Invalid path"}), 400
+        row = next((r for r in workspace_store.list_pdf_metadata(handle.root)
+                    if _workspace_pdf_api_name(r["relative_path"]) == filename), None)
+        if not row or workspace_store.sha256_file(target) != row["sha256"]:
+            return jsonify(error="This file is unregistered or has changed."), 409
         return send_file(str(target), mimetype="application/pdf")
 
     pdf_folder = session.get("pdf_folder", "")
@@ -1255,6 +1339,34 @@ def serve_pdf(filename):
     if not target.exists():
         return jsonify({"error": "File not found"}), 404
     return send_file(str(target), mimetype="application/pdf")
+
+
+@app.route("/api/workspace/text-cache/clear", methods=["POST"])
+@_input_mutation
+def clear_workspace_text():
+    """Only remove application-created full-text pairs in the active workspace."""
+    if (request.get_json(silent=True) or {}).get("confirm") is not True:
+        return jsonify(error="Confirm removal of the workspace text cache."), 400
+    try:
+        handle = _require_workspace()
+        folder = handle.root / "cache" / "text_cache"
+        if folder.resolve() != folder or not folder.is_dir():
+            return jsonify(count=0)
+        count = 0
+        for path in folder.glob("*.txt"):
+            metadata = path.with_suffix(".json")
+            if path.is_symlink() or metadata.is_symlink() or not metadata.is_file():
+                continue
+            if len(path.stem) != 64 or _hash_text(path.read_text(encoding="utf-8")) != path.stem:
+                continue
+            if json.loads(metadata.read_text(encoding="utf-8")).get("text_hash") != path.stem:
+                continue
+            path.unlink()
+            metadata.unlink()
+            count += 1
+        return jsonify(count=count)
+    except (OSError, ValueError, WorkspaceError):
+        return jsonify(error="Some text copies could not be cleared."), 400
 
 
 @app.route("/api/processing/start", methods=["POST"])

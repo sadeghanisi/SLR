@@ -2,9 +2,19 @@
 
 All notable changes to SLR Assistant are documented in this file.
 
-## Unreleased
+## 3.6.0
 
-_No unreleased changes yet._
+- Match arXiv BibTeX eprints to their report DOIs and recognize equivalent author-name formats. Preserve distinct publication identifiers.
+- Validate extraction fields independently. Keep verified values, mark incomplete rows as partial and identify the fields that need review.
+- Preserve source offsets when matching quotations across line wraps and Markdown emphasis. Reject ambiguous matches and unsupported numbers.
+- Read multi-column bylines in page order and check first-author answers against linked citation metadata when available.
+- Show matching source excerpts for screening decisions. Warn reviewers when the proposed evidence cannot be located.
+- Distinguish complete, partial and failed extractions in the desktop and web results, workspace counts and exports.
+- Improve PDF prompts, workspace identity checks, stale approval handling, local provider routing, cancellation and Windows setup.
+
+## 3.5.3
+
+- Released the reliability and workspace integrity updates in `a231cb1` with release metadata in `f0d555c`.
 
 ## [3.5.2] - 2026-07-13
 

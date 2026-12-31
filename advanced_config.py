@@ -17,18 +17,18 @@ class AdvancedConfigDialog:
 
     DEFAULTS = {
         # LLM generation
-        "temperature": 0.1,
+        "temperature": 0.05,
         "max_tokens": 4000,
         "request_timeout": 90,
         "max_retries": 3,
-        "retry_delay": 5,
+        "retry_delay": 0.5,
         # Text handling
-        "max_chars": 12000,
+        "max_chars": 100000,
         "two_stage_chars": 3000,
         "skip_pages": 0,
         "strip_references": True,
         # Processing
-        "max_workers": 1,
+        "max_workers": 3,
         "use_cache": True,
         "dry_run": False,
         "include_subfolders": False,
@@ -41,6 +41,8 @@ class AdvancedConfigDialog:
         self.parent = parent
         self.result = None
         cfg = {**self.DEFAULTS, **current_config}
+        if "max_chars" not in current_config:
+            cfg["max_chars"] = cfg.get("max_text_chars", cfg["max_chars"])
 
         self.dialog = tk.Toplevel(parent)
         self.dialog.title("Advanced Configuration")
@@ -100,7 +102,7 @@ class AdvancedConfigDialog:
              "Seconds before aborting an unresponsive API call."),
             ("Max retries on error:",   "max_retries",    "int",
              "How many times to retry a failed API call automatically."),
-            ("Retry delay (s):",        "retry_delay",    "int",
+            ("Retry delay (s):",        "retry_delay",    "float",
              "Seconds to wait between retries (exponential back-off applied)."),
         ]
         self._llm_vars = {}
@@ -121,12 +123,12 @@ class AdvancedConfigDialog:
             ("Max characters per paper:", "max_chars", "int",
              "Maximum characters extracted from each PDF. Larger = more context, higher cost."),
             ("Stage-1 chars (two-stage):", "two_stage_chars", "int",
-             "Characters used for first-pass title/abstract screening when two-stage is enabled."),
+             "Characters used for the first pass over the opening excerpt when two-stage is enabled."),
             ("Skip first N pages:", "skip_pages", "int",
              "Skip cover/copyright pages. Useful for journals that put metadata on page 1."),
         ]
         self._text_vars = {}
-        for r, (label, key, typ, tip) in enumerate(rows):
+        for r, (label, key, _typ, tip) in enumerate(rows):
             ttk.Label(frm, text=label).grid(row=r, column=0, sticky=tk.W, pady=4)
             var = tk.IntVar(value=int(cfg[key]))
             self._text_vars[key] = var
@@ -221,6 +223,7 @@ class AdvancedConfigDialog:
         # Text vars
         for key, var in self._text_vars.items():
             cfg[key] = int(var.get())
+        cfg["max_text_chars"] = cfg["max_chars"]
         cfg["strip_references"] = self._strip_refs.get()
 
         # Processing
@@ -241,6 +244,12 @@ class AdvancedConfigDialog:
             return False
         if cfg["max_tokens"] < 256:
             messagebox.showerror("Validation", "Max tokens should be at least 256.")
+            return False
+        if min(cfg["max_chars"], cfg["two_stage_chars"], cfg["request_timeout"]) < 1:
+            messagebox.showerror("Validation", "Character limits and timeout must be positive.")
+            return False
+        if min(cfg["retry_delay"], cfg["max_retries"], cfg["skip_pages"]) < 0:
+            messagebox.showerror("Validation", "Retry and page skip settings cannot be negative.")
             return False
         if cfg["max_workers"] < 1:
             messagebox.showerror("Validation", "Workers must be ≥ 1.")

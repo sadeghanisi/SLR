@@ -72,9 +72,11 @@ SCREENING_DECISION_FIELDS = (
 
 DECISION_FIELDS = (
     "decision_id",
+    "accepted_ai_decision_id",
     "review_item_id",
     "actor_type",
     "reviewer_id",
+    "reviewer_name",
     "decision",
     "rationale",
     "confidence",
@@ -370,7 +372,7 @@ def _methods_disclosure_text(metadata: dict, counts: dict) -> str:
         for item in ai_models
     ] or ["- No AI provider/model metadata was available in the workspace export metadata."]
     dedup_lines = [
-        f"- {method or 'unspecified'}: {count} duplicate records"
+        f"- {method or 'unspecified'} — {count} duplicate source rows"
         for method, count in sorted(dedup_methods.items())
     ] or ["- No duplicate records were recorded in the workspace database."]
 
@@ -395,6 +397,8 @@ def _methods_disclosure_text(metadata: dict, counts: dict) -> str:
         f"- Workspace name: {summary.get('name', '')}",
         f"- Imported sources: {len(sources)}",
         f"- Raw imported reference rows: {metric_value('raw_imported_reference_rows')}",
+        f"- Skipped rows without titles — {metric_value('skipped_reference_rows')}",
+        f"- Duplicate source rows — {metric_value('duplicate_source_records')}",
         f"- Active unique imported references: {metric_value('active_unique_imported_references')}",
         f"- Duplicate records hidden from active screening: {metric_value('duplicate_records_hidden_from_active_screening')}",
         f"- PDF-only records: {origin_counts.get('pdf_only', 0)}",
@@ -402,7 +406,7 @@ def _methods_disclosure_text(metadata: dict, counts: dict) -> str:
         "",
         "## Deduplication",
         "",
-        "Duplicate records were retained in the workspace database for auditability and excluded from active screening counts when marked inactive.",
+        "Source rows, records and PDF reports are counted separately. These counts do not identify unique studies.",
         *dedup_lines,
         "",
         "## Record Origins",

@@ -102,12 +102,12 @@ def test_normalized_text_hash_is_stable_for_line_endings_and_spaces(monkeypatch,
     )
 
     assert first["text_hash"] == second["text_hash"]
-    assert first["cache_key"] == second["cache_key"]
+    assert first["cache_key"] != second["cache_key"]  # exact request bytes govern reuse
 
 
 def test_legacy_text_only_cache_file_is_not_used(monkeypatch, tmp_path):
     auto = _automation(monkeypatch, tmp_path, screening_prompt="screen {text}")
-    legacy_key = hashlib.md5("paper textFull-text".encode()).hexdigest()
+    legacy_key = hashlib.md5("fresh paper textFull-text".encode()).hexdigest()
     legacy_file = auto.cache_folder / f"screening_{legacy_key}.json"
     legacy_file.write_text(
         json.dumps({"decision": "Likely Exclude", "reasoning": "legacy", "notes": ""}),
@@ -121,7 +121,7 @@ def test_legacy_text_only_cache_file_is_not_used(monkeypatch, tmp_path):
 
     monkeypatch.setattr(auto, "_llm_call", fake_llm_call)
 
-    result = auto.screen_article("paper text", "paper.pdf")
+    result = auto.screen_article("fresh paper text", "paper.pdf")
 
     assert result.decision == "Likely Include"
     assert result.reasoning == "fresh"
@@ -132,7 +132,7 @@ def test_json_cache_with_missing_metadata_is_ignored(monkeypatch, tmp_path):
     auto = _automation(monkeypatch, tmp_path, screening_prompt="screen {text}")
     context = auto._cache_key_context(
         kind="screening",
-        text="paper text",
+        text="fresh paper text",
         prompt={"screening_prompt": auto.screening_prompt, "stage": "Full-text"},
         stage="Full-text",
     )
@@ -149,7 +149,7 @@ def test_json_cache_with_missing_metadata_is_ignored(monkeypatch, tmp_path):
 
     monkeypatch.setattr(auto, "_llm_call", fake_llm_call)
 
-    result = auto.screen_article("paper text", "paper.pdf")
+    result = auto.screen_article("fresh paper text", "paper.pdf")
 
     assert result.decision == "Likely Include"
     assert result.reasoning == "fresh"
@@ -165,7 +165,7 @@ def test_changed_screening_prompt_does_not_reuse_old_screening_cache(monkeypatch
         _fake_screening_call("Likely Exclude", "first prompt result", first_calls),
     )
 
-    first_result = first.screen_article("paper text", "paper.pdf")
+    first_result = first.screen_article("first prompt result and second prompt result", "paper.pdf")
 
     second = _automation(monkeypatch, tmp_path, screening_prompt="second prompt {text}")
     second_calls = {"count": 0}
@@ -175,7 +175,7 @@ def test_changed_screening_prompt_does_not_reuse_old_screening_cache(monkeypatch
         _fake_screening_call("Likely Include", "second prompt result", second_calls),
     )
 
-    second_result = second.screen_article("paper text", "paper.pdf")
+    second_result = second.screen_article("first prompt result and second prompt result", "paper.pdf")
 
     assert first_result.reasoning == "first prompt result"
     assert second_result.reasoning == "second prompt result"
@@ -192,7 +192,7 @@ def test_changed_provider_does_not_reuse_old_screening_cache(monkeypatch, tmp_pa
         _fake_screening_call("Likely Exclude", "openai result", first_calls),
     )
 
-    first.screen_article("paper text", "paper.pdf")
+    first.screen_article("openai result and openrouter result", "paper.pdf")
 
     second = _automation(monkeypatch, tmp_path, llm_provider="OpenRouter", llm_model="same-model")
     second_calls = {"count": 0}
@@ -202,7 +202,7 @@ def test_changed_provider_does_not_reuse_old_screening_cache(monkeypatch, tmp_pa
         _fake_screening_call("Likely Include", "openrouter result", second_calls),
     )
 
-    result = second.screen_article("paper text", "paper.pdf")
+    result = second.screen_article("openai result and openrouter result", "paper.pdf")
 
     assert result.reasoning == "openrouter result"
     assert first_calls["count"] == 1
@@ -218,7 +218,7 @@ def test_changed_model_does_not_reuse_old_screening_cache(monkeypatch, tmp_path)
         _fake_screening_call("Likely Exclude", "model-a result", first_calls),
     )
 
-    first.screen_article("paper text", "paper.pdf")
+    first.screen_article("model-a result and model-b result", "paper.pdf")
 
     second = _automation(monkeypatch, tmp_path, llm_provider="OpenAI", llm_model="model-b")
     second_calls = {"count": 0}
@@ -228,7 +228,7 @@ def test_changed_model_does_not_reuse_old_screening_cache(monkeypatch, tmp_path)
         _fake_screening_call("Likely Include", "model-b result", second_calls),
     )
 
-    result = second.screen_article("paper text", "paper.pdf")
+    result = second.screen_article("model-a result and model-b result", "paper.pdf")
 
     assert result.reasoning == "model-b result"
     assert first_calls["count"] == 1
@@ -250,8 +250,8 @@ def test_title_abstract_and_full_text_screening_do_not_collide(monkeypatch, tmp_
 
     monkeypatch.setattr(auto, "_llm_call", fake_llm_call)
 
-    title_result = auto.screen_article("paper text", "paper.pdf", stage="Title/Abstract")
-    full_result = auto.screen_article("paper text", "paper.pdf", stage="Full-text")
+    title_result = auto.screen_article("title abstract result and full text result", "paper.pdf", stage="Title/Abstract")
+    full_result = auto.screen_article("title abstract result and full text result", "paper.pdf", stage="Full-text")
 
     assert title_result.reasoning == "title abstract result"
     assert full_result.reasoning == "full text result"
@@ -309,8 +309,8 @@ def test_audit_ledger_records_extraction_cache_status(monkeypatch, tmp_path):
 
     monkeypatch.setattr(auto, "_llm_call", fake_llm_call)
 
-    first = auto.extract_data("paper text", "paper.pdf")
-    second = auto.extract_data("paper text", "paper.pdf")
+    first = auto.extract_data("A study", "paper.pdf")
+    second = auto.extract_data("A study", "paper.pdf")
 
     assert first.fields["title"] == "A study"
     assert second.fields["title"] == "A study"
@@ -328,7 +328,7 @@ def test_audit_ledger_records_extraction_cache_status(monkeypatch, tmp_path):
 
 
 def test_changed_extraction_prompt_does_not_reuse_old_extraction_cache(monkeypatch, tmp_path):
-    first = _automation(monkeypatch, tmp_path, extraction_prompt="extract title from {text}")
+    first = _automation(monkeypatch, tmp_path, extraction_fields=["title"], extraction_prompt="extract title from {text}")
     monkeypatch.setattr(first, "_generate_dynamic_schema", lambda: None)
     first_calls = {"count": 0}
     monkeypatch.setattr(
@@ -337,9 +337,9 @@ def test_changed_extraction_prompt_does_not_reuse_old_extraction_cache(monkeypat
         _fake_extraction_call({"title": "Old prompt", "title_quote": "Old prompt"}, first_calls),
     )
 
-    first.extract_data("paper text", "paper.pdf")
+    first.extract_data("Old prompt. New prompt.", "paper.pdf")
 
-    second = _automation(monkeypatch, tmp_path, extraction_prompt="extract verified title from {text}")
+    second = _automation(monkeypatch, tmp_path, extraction_fields=["title"], extraction_prompt="extract verified title from {text}")
     monkeypatch.setattr(second, "_generate_dynamic_schema", lambda: None)
     second_calls = {"count": 0}
     monkeypatch.setattr(
@@ -348,7 +348,7 @@ def test_changed_extraction_prompt_does_not_reuse_old_extraction_cache(monkeypat
         _fake_extraction_call({"title": "New prompt", "title_quote": "New prompt"}, second_calls),
     )
 
-    result = second.extract_data("paper text", "paper.pdf")
+    result = second.extract_data("Old prompt. New prompt.", "paper.pdf")
 
     assert result.fields["title"] == "New prompt"
     assert first_calls["count"] == 1
@@ -365,7 +365,7 @@ def test_changed_extraction_fields_do_not_reuse_old_extraction_cache(monkeypatch
         _fake_extraction_call({"title": "Title A", "title_quote": "Title A"}, first_calls),
     )
 
-    first.extract_data("paper text", "paper.pdf")
+    first.extract_data("Title A. Title B. Sample size 42.", "paper.pdf")
 
     second = _automation(monkeypatch, tmp_path, extraction_fields=["title", "sample_size"])
     monkeypatch.setattr(second, "_generate_dynamic_schema", lambda: None)
@@ -384,7 +384,7 @@ def test_changed_extraction_fields_do_not_reuse_old_extraction_cache(monkeypatch
         ),
     )
 
-    result = second.extract_data("paper text", "paper.pdf")
+    result = second.extract_data("Title A. Title B. Sample size 42.", "paper.pdf")
 
     assert result.fields["title"] == "Title B"
     assert result.fields["sample_size"] == "42"
@@ -393,7 +393,7 @@ def test_changed_extraction_fields_do_not_reuse_old_extraction_cache(monkeypatch
 
 
 def test_changed_advanced_config_does_not_reuse_old_extraction_cache(monkeypatch, tmp_path):
-    first = _automation(monkeypatch, tmp_path, advanced_config={"max_text_chars": 1000})
+    first = _automation(monkeypatch, tmp_path, extraction_fields=["title"], advanced_config={"max_text_chars": 1000})
     monkeypatch.setattr(first, "_generate_dynamic_schema", lambda: None)
     first_calls = {"count": 0}
     monkeypatch.setattr(
@@ -402,9 +402,9 @@ def test_changed_advanced_config_does_not_reuse_old_extraction_cache(monkeypatch
         _fake_extraction_call({"title": "Config A", "title_quote": "Config A"}, first_calls),
     )
 
-    first.extract_data("paper text", "paper.pdf")
+    first.extract_data("Config A. Config B.", "paper.pdf")
 
-    second = _automation(monkeypatch, tmp_path, advanced_config={"max_text_chars": 2000})
+    second = _automation(monkeypatch, tmp_path, extraction_fields=["title"], advanced_config={"max_text_chars": 2000})
     monkeypatch.setattr(second, "_generate_dynamic_schema", lambda: None)
     second_calls = {"count": 0}
     monkeypatch.setattr(
@@ -413,7 +413,7 @@ def test_changed_advanced_config_does_not_reuse_old_extraction_cache(monkeypatch
         _fake_extraction_call({"title": "Config B", "title_quote": "Config B"}, second_calls),
     )
 
-    result = second.extract_data("paper text", "paper.pdf")
+    result = second.extract_data("Config A. Config B.", "paper.pdf")
 
     assert result.fields["title"] == "Config B"
     assert first_calls["count"] == 1

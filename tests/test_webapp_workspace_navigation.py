@@ -128,7 +128,7 @@ def test_recent_workspaces_do_not_expose_unsafe_absolute_paths(isolated_webapp):
     assert "abs" not in str(first).lower()
     # The stored settings path is local-only state and must never appear in API
     # responses. Sanity check that no drive-rooted absolute path leaks out.
-    settings_text = isolated_webapp.SETTINGS_FILE.read_text(encoding="utf-8")
+    assert isolated_webapp.SETTINGS_FILE.read_text(encoding="utf-8")
     assert "\\Users\\" not in str(recent)
     assert "C:" not in str(recent)
 

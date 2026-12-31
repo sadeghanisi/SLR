@@ -6,7 +6,7 @@ and the list of extraction fields (fully domain-agnostic).
 
 import tkinter as tk
 from tkinter import ttk, scrolledtext, messagebox
-import json
+
 
 
 class PromptEditorDialog:
@@ -38,11 +38,7 @@ class PromptEditorDialog:
             "Extract the information below from the research paper.\n"
             "Use 'Not reported' if a field cannot be found in the text.\n\n"
             "Paper text:\n{text}\n\n"
-            "Return ONLY a valid JSON object (no prose, no markdown fences):\n"
-            "{{\n"
-            '    "field_name": "extracted value",\n'
-            '    "add_your_fields_here": "value"\n'
-            "}}"
+            "Use the field names and evidence instructions supplied after the paper."
         )
 
         self.default_extraction_fields = [
@@ -277,11 +273,15 @@ JSON FORMAT NOTE
         sp = self.screening_text.get(1.0, tk.END).strip()
         ep = self.extraction_text.get(1.0, tk.END).strip()
 
-        if "{text}" not in sp:
+        if any(marker in sp.lower() for marker in ("[define here", "[edit in", "[your topic", "[add your")):
+            messagebox.showerror("Validation", "Complete the eligibility criteria before saving.")
+            self.nb.select(0)
+            return False
+        if sp.count("{text}") != 1:
             messagebox.showerror("Validation", "Screening prompt must contain {text} placeholder.")
             self.nb.select(0)
             return False
-        if "{text}" not in ep:
+        if ep.count("{text}") != 1:
             messagebox.showerror("Validation", "Extraction prompt must contain {text} placeholder.")
             self.nb.select(1)
             return False
@@ -294,6 +294,13 @@ JSON FORMAT NOTE
             self.nb.select(2)
             return False
 
+        from housing_enhanced import validate_extraction_fields
+        try:
+            validate_extraction_fields(raw_fields)
+        except ValueError as exc:
+            messagebox.showerror("Validation", str(exc))
+            self.nb.select(2)
+            return False
         self._parsed_fields = raw_fields
         return True
 
@@ -325,7 +332,7 @@ class TemplateSelector:
                 "You are screening papers for a systematic/scoping review.\n\n"
                 "INCLUSION CRITERIA:\n"
                 "  • Primary research (any design)\n"
-                "  • Published 2010–2024\n"
+
                 "  • English language\n"
                 "  • Addresses [your topic here]\n\n"
                 "EXCLUSION CRITERIA:\n"
@@ -416,7 +423,7 @@ class TemplateSelector:
                 "  • Unpublished theses only\n\n"
                 "Text:\n{text}\n\n"
                 "Return ONLY JSON:\n"
-                '{{"decision":"...","reasoning":"...","notes":"..."}}'
+                '{{"decision":"Likely Include | Likely Exclude | Flag for Review | Flag for Human Review","reasoning":"...","notes":"..."}}'
             ),
             (
                 "Extract education research data.\n\nText:\n{text}\n\nReturn ONLY JSON:\n"
@@ -439,13 +446,13 @@ class TemplateSelector:
                 "INCLUSION CRITERIA:\n"
                 "  • Empirical environmental data collection\n"
                 "  • Climate, ecology, pollution, or sustainability focus\n"
-                "  • Published 2015–2024\n\n"
+                "\n"
                 "EXCLUSION CRITERIA:\n"
                 "  • Policy/opinion pieces without primary data\n"
                 "  • Non-peer reviewed\n\n"
                 "Text:\n{text}\n\n"
                 "Return ONLY JSON:\n"
-                '{{"decision":"...","reasoning":"...","notes":"..."}}'
+                '{{"decision":"Likely Include | Likely Exclude | Flag for Review | Flag for Human Review","reasoning":"...","notes":"..."}}'
             ),
             (
                 "Extract environmental study data.\n\nText:\n{text}\n\nReturn ONLY JSON:\n"
@@ -473,7 +480,7 @@ class TemplateSelector:
                 "  • Purely mathematical proofs without system evaluation\n\n"
                 "Text:\n{text}\n\n"
                 "Return ONLY JSON:\n"
-                '{{"decision":"...","reasoning":"...","notes":"..."}}'
+                '{{"decision":"Likely Include | Likely Exclude | Flag for Review | Flag for Human Review","reasoning":"...","notes":"..."}}'
             ),
             (
                 "Extract technology research data.\n\nText:\n{text}\n\nReturn ONLY JSON:\n"

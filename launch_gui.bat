@@ -1,4 +1,5 @@
 @echo off
+cd /d "%~dp0" || exit /b 1
 echo Starting Universal SLR Automation Tool...
 echo.
 

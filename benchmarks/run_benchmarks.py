@@ -10,7 +10,7 @@ The suite is intentionally synthetic and local-only:
 from __future__ import annotations
 
 import argparse
-import copy
+
 import hashlib
 import json
 import os
@@ -21,7 +21,7 @@ import threading
 import time
 import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
@@ -32,7 +32,7 @@ if str(REPO_ROOT) not in sys.path:
 
 import llm_interface
 from housing_enhanced import SystematicReviewAutomation, __version__
-from ingestion import deduplicate
+from ingestion import AbstractScreener, deduplicate
 from llm_interface import (
     LLMManager,
     ProviderRateLimiter,
@@ -83,6 +83,8 @@ class DeterministicFakeLLMManager:
             json.dumps(
                 {
                     "decision": decision,
+                    "rationale": "Synthetic fixture",
+                    "confidence": "Medium",
                     "reasoning": f"deterministic fake decision {digest[:12]}",
                     "notes": "mocked provider; no external API call",
                 },
@@ -139,14 +141,15 @@ def generate_synthetic_records(count: int) -> List[Dict[str, str]]:
             title = _unique_synthetic_title(index)
             doi = f"10.5555/slr.{block:04d}.{position}"
 
-        year = str(2000 + (index % 25))
+        year = str(2000 + ((index - (2 if position == 2 else 0)) % 25))
         records.append(
             {
                 "id": f"REC-{index:05d}",
                 "title": title,
+                "record_id": f"REC-{index:05d}",
                 "doi": doi,
                 "year": year,
-                "authors": f"Author {block % 17}; Collaborator {position}",
+                "authors": f"Author {block % 17}; Collaborator {0 if position == 2 else position}",
                 "abstract": (
                     f"Synthetic abstract {index}. This record contains public, "
                     f"fabricated benchmark text about local services, housing, "
@@ -241,12 +244,14 @@ def make_automation(
 
 def measured(operation: Callable[[], Any]) -> Tuple[Any, float, int]:
     tracemalloc.start()
-    start = time.perf_counter()
-    result = operation()
-    elapsed = time.perf_counter() - start
-    _, peak = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
-    return result, elapsed, peak
+    try:
+        start = time.perf_counter()
+        result = operation()
+        elapsed = time.perf_counter() - start
+        _, peak = tracemalloc.get_traced_memory()
+        return result, elapsed, peak
+    finally:
+        tracemalloc.stop()
 
 
 def timed(operation: Callable[[], Any]) -> Tuple[Any, float]:
@@ -272,12 +277,13 @@ def benchmark_reference_dedup(sizes: Iterable[int]) -> List[Dict[str, Any]]:
 
     deduplicate(generate_synthetic_records(3))
     for size in sizes:
-        generated, generation_seconds, generation_peak = measured(
-            lambda size=size: generate_synthetic_records(size)
-        )
-        (deduped, stats), dedup_seconds, dedup_peak = measured(
-            lambda generated=generated: deduplicate(copy.deepcopy(generated))
-        )
+        def generate_and_dedup(size=size):
+            generated, generation_seconds = timed(lambda: generate_synthetic_records(size))
+            (deduped, stats), dedup_seconds = timed(lambda: deduplicate(generated))
+            return deduped, stats, generation_seconds, dedup_seconds
+
+        values, _, overall_peak = measured(generate_and_dedup)
+        deduped, stats, generation_seconds, dedup_seconds = values
         expected = expected_duplicate_counts(size)
         rows.append(
             {
@@ -285,7 +291,7 @@ def benchmark_reference_dedup(sizes: Iterable[int]) -> List[Dict[str, Any]]:
                 "generation_wall_ms": round(generation_seconds * 1000, 3),
                 "dedup_wall_ms": round(dedup_seconds * 1000, 3),
                 "dedup_records_per_sec": round(rows_per_second(size, dedup_seconds), 2),
-                "memory_peak_kib": round((generation_peak + dedup_peak) / 1024, 2),
+                "memory_peak_kib": round(overall_peak / 1024, 2),
                 "duplicates_total": stats.removed_doi + stats.removed_fuzzy,
                 "doi_duplicates": stats.removed_doi,
                 "fuzzy_title_duplicates": stats.removed_fuzzy,
@@ -401,13 +407,28 @@ def line_count(path: Path) -> int:
     return len(path.read_text(encoding="utf-8").splitlines())
 
 
+def benchmark_imported_abstracts(sizes):
+    rows = []
+    for count in sizes:
+        records = generate_synthetic_records(count)
+        fake = DeterministicFakeLLMManager("benchmark", "abstract")
+        screener = AbstractScreener(fake, rate_limit_delay=0)
+        outcomes, seconds, peak = measured(
+            lambda screener=screener, records=records: screener.screen_all(records, "Synthetic evaluation")
+        )
+        rows.append({"records": count, "completed": len(outcomes), "model_calls": fake.call_count,
+                     "errors": sum(item.decision == "Error" for item in outcomes),
+                     "wall_ms": round(seconds * 1000, 3), "memory_peak_kib": round(peak / 1024, 2)})
+    return rows
+
+
 def benchmark_title_abstract_pipeline(work_dir: Path, sizes: Iterable[int]) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     for size in sizes:
         auto = make_automation(work_dir, f"llm_title_abstract_{size}")
         records = generate_synthetic_records(size)
 
-        def run_batch() -> None:
+        def run_batch(records=records, auto=auto) -> None:
             for record in records:
                 text = f"{record['title']}\n\n{record['abstract']}"
                 auto.screen_article(text, f"{record['id']}.txt", stage="Title/Abstract")
@@ -449,7 +470,7 @@ def benchmark_pdf_text_pipeline(work_dir: Path, *, quick: bool) -> List[Dict[str
         auto = make_automation(work_dir, f"llm_pdf_text_{label}")
         texts = [synthetic_pdf_like_text(f"{label}-{index}", chars) for index in range(repeats)]
 
-        def run_batch() -> None:
+        def run_batch(texts=texts, auto=auto, label=label) -> None:
             for index, text in enumerate(texts):
                 auto.screen_article(text, f"{label}_{index}.pdf", stage="Full-text")
 
@@ -702,6 +723,7 @@ def run_benchmark_suite(
         },
         "reference_deduplication": benchmark_reference_dedup(sizes),
         "cache_keys": benchmark_cache_keys(work_dir, quick=quick),
+        "imported_abstracts": benchmark_imported_abstracts(sizes),
         "mocked_llm_title_abstract": benchmark_title_abstract_pipeline(work_dir, sizes),
         "mocked_llm_pdf_text": benchmark_pdf_text_pipeline(work_dir, quick=quick),
         "pdf_discovery": benchmark_pdf_discovery(work_dir),
@@ -761,7 +783,7 @@ def write_report(results: Dict[str, Any], report_path: Path) -> None:
         f"- Hardware: {metadata['hardware']}",
         f"- Mode: {metadata['mode']}",
         f"- Synthetic seed: {metadata['synthetic_seed']}",
-        f"- External API calls: none; mocked/fake providers only",
+        "- External API calls: none; mocked/fake providers only",
         "",
         "## Methodology",
         "",
@@ -810,7 +832,16 @@ def write_report(results: Dict[str, Any], report_path: Path) -> None:
             ["kind", "iterations", "wall_ms", "avg_us_per_key", "distinct_keys", "memory_peak_kib"],
         ),
         "",
-        "## Mocked LLM Title/Abstract Screening",
+        "## Imported reference screening with AbstractScreener",
+        "",
+        "These timings exercise the reference screening code with synthetic abstracts and a fake model.",
+        "",
+        markdown_table(results["imported_abstracts"],
+                       ["records", "completed", "model_calls", "errors", "wall_ms", "memory_peak_kib"]),
+        "",
+        "## PDF first pass with synthetic title and abstract text",
+        "",
+        "These rows use the PDF engine's character prefix and its cache. They do not estimate screening sensitivity.",
         "",
         markdown_table(
             results["mocked_llm_title_abstract"],
@@ -894,7 +925,7 @@ def write_report(results: Dict[str, Any], report_path: Path) -> None:
         "",
         "## Summary",
         "",
-        f"- Median title/abstract cache-miss wall time across record-count scenarios: {median_title_abs_miss} ms.",
+        f"- Median PDF first-pass cache-miss wall time across record-count scenarios: {median_title_abs_miss} ms.",
         f"- Benchmark duration: {metadata['duration_seconds']} seconds.",
         "- Cache-hit runs should show 100% hit rate and zero fake LLM calls after the miss run.",
         "- Mocked cache-hit wall time is an implementation-overhead check, not a real-provider speedup estimate.",
