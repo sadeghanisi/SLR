@@ -1288,6 +1288,8 @@ class LLMManager:
                         model=self.provider.model, messages=messages,
                         response_model=response_model, temperature=temperature,
                         max_tokens=max_tokens, max_retries=1,
+                        **({"extra_body": {k: kwargs[k] for k in ("thinking", "enable_thinking", "reasoning_effort")
+                                           if k in kwargs}} if kwargs and adapter == "openai_compatible" else {}),
                     )
                     if isinstance(result, tuple):
                         resp, completion = result

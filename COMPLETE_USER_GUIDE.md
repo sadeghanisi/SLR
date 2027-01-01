@@ -3,13 +3,30 @@
 
 **For Students, Researchers, and Professors — No Technical Background Required**
 
+### Setting up evidence checks
+
+In the Web App processing settings or the desktop extraction fields tab, enter one field per line. A plain field name still works. To limit where a value can come from, supply four parts separated by vertical bars.
+
+```text
+sample_size | number | methods | Participants enrolled at baseline
+accuracy | percent | abstract | Absolute test accuracy of the proposed method
+method_family | family | full | Proposed family name without a variant suffix
+tested_version | version | results | Final version evaluated in the main comparison
+```
+
+Available types are `text`, `number`, `percent`, `boolean`, `family` and `version`. Sections are `full`, `byline`, `abstract`, `body`, `introduction`, `methods`, `results`, `discussion` and `conclusion`. Use the full paper when it has no recognizable headings. A missing or ambiguous section leaves the field unresolved. For an existing extraction prompt, a line such as `rate = percentage of responses in the abstract only, digits without the unit` supplies a definition for a matching field. Structured specifications are preferable for explicit control.
+
+For an independent check, enter a **Second reviewer model ID** under processing settings or the desktop advanced model settings. Choose a different model supported by the same provider and endpoint. The reviewer receives selected passages, definitions and review instructions using the same credentials. It can check document eligibility, choose a better passage or identify an unresolved field. A selected passage still has to match the paper and pass the source checks. A failed adjudication leaves the disputed result for human review. Leave the ID empty to skip the independent model. Field retries use the current settings and keep the original structured field specification when available.
+
+**Adapt reasoning** is optional. With Custom OpenAI-Compatible endpoints supporting `qwen3.8-flash` or `deepseek-v4.1-flash`, routine PDF requests disable extended reasoning. Evidence checks request medium effort and difficult cases request high effort. If an extended reasoning request returns an empty answer and retries are enabled, the app repeats that check once with extended reasoning off. The same source checks apply. Other models use provider defaults. The audit ledger records requested review effort, model, request hash, outcome and token usage when available. Both options can add cost. Reviewers still make final decisions.
+
 ### Reviewing evidence and incomplete results
 
 Screening shows a source excerpt when the proposed wording can be located. A warning means the excerpt could not be verified. Check the paper before accepting a suggestion. Even an exact text match can be irrelevant to the eligibility rule.
 
 An extraction marked **partial** retains the verified fields. Check the error column for unresolved fields. A blank unresolved field needs review. “Not reported” is the model's assessment of the supplied excerpt. Counts of complete extractions exclude partial rows. An included paper can have a failed extraction.
 
-In the Web App, open **Results → Workspace Review Queue → Review extracted fields**. Check the page, surrounding text and section when available. The page is the PDF page number, counting the first page as 1. The offset counts characters from the start of the converted document after any skipped pages. Quotes that occur more than once need a longer identifying passage.
+In the Web App, open **Results → Workspace Review Queue → Review extracted fields**. Check the page, surrounding text and section when available. The page is the PDF page number, counting the first page as 1. The offset counts characters from the start of the converted document after any skipped pages. Within the requested section a quote must identify a unique source span. Passage IDs refer to that version of the converted text. When a paper spans multiple windows, the screening export keeps the individual decisions and verified excerpts. Check the full paper whenever windows disagree.
 
 - **Approve original** accepts a pending value. **Save correction** requires a source note. A correction does not inherit the original quotation.
 - **Reject** leaves the approved value blank. **Retry field** reads that PDF again using the currently selected provider and model. Enter the precise field definition in the note before retrying. The new proposal requires review.
@@ -1248,7 +1265,7 @@ These shortcuts work when the application window is in focus:
 
 ---
 
-*This guide covers the tool's full functionality as of version 3.6.1*
+*This guide covers the tool's full functionality as of version 3.6.2*
 
 *For systematic reviews, always consult your institution's research methods guidance and report AI-assisted screening transparently in your methods section.*
 
@@ -1258,7 +1275,7 @@ These shortcuts work when the application window is in focus:
 
 The SLR Assistant includes a **browser-based web application** in the `WebApp/` folder. This is an alternative to the desktop GUI. Everything runs locally in your browser and on a Flask server bound to `127.0.0.1` on your own computer. It is not intended for public deployment, shared servers, or multi-user hosting.
 
-Version `3.6.1` includes a redesigned Workspace start screen and navigation, a persistent human review queue foundation, AI suggestions treated as non-final, human Include / Exclude / Maybe decisions as final, reference-list search and pagination, recent workspace cards, and workspace export bundles with PRISMA-ready counts and a methods disclosure draft generated from the workspace database. AI results are stored as suggestions; human decisions are stored separately as final decisions. The Web App also labels Workspace Mode versus Legacy Mode and explains filtered queue counts so large imports are not confused with small filtered review views.
+Version `3.6.2` includes a redesigned Workspace start screen and navigation, a persistent human review queue foundation, AI suggestions treated as non-final, human Include / Exclude / Maybe decisions as final, reference-list search and pagination, recent workspace cards, and workspace export bundles with PRISMA-ready counts and a methods disclosure draft generated from the workspace database. AI results are stored as suggestions; human decisions are stored separately as final decisions. The Web App also labels Workspace Mode versus Legacy Mode and explains filtered queue counts so large imports are not confused with small filtered review views.
 
 ### What Is Different About the Web App?
 
@@ -1412,7 +1429,7 @@ Drag PDF files onto the upload zone. After uploading, a **PDF file table** appea
 - **Parallel Processing**: Process multiple PDFs simultaneously (faster). Default: on.
 - **Max Workers**: Number of simultaneous processes (default: 3). Reduce to 1–2 if you see rate-limit errors.
 - **Rate Delay (s)**: Request spacing used to reduce provider rate-limit errors. Increase to 2-3 seconds for rate-sensitive providers, and reduce Max Workers if errors continue.
-- **Two-stage screening** starts with an opening excerpt. An exclusion without a matching excerpt proceeds to full-text review. An error or an exclusion with matching evidence stops that paper. Both stage decisions remain available for review. The processing counts use distinct files.
+- **Two-stage screening** starts with an opening excerpt. An exclusion without both a matching criterion and excerpt proceeds to full-text review. An error or an exclusion with matching evidence stops that paper. Both stage decisions remain available for review. The processing counts use distinct files.
 - **Reuse cached model results** requires matching source text, exact rendered messages, provider, model and processing settings. Old cache entries use a different format and will miss.
 - **Keep full paper text on disk** is off initially. Turn it on only if you want an additional text copy for the viewer. To remove those copies from a workspace, use **Clear workspace text copies**. This covers the whole project, including text shared by several PDFs. The originals, saved results, quotes, exports and decision history remain.
 - **Attach PDF** on an imported reference links a new report to the reference. The generic upload area accepts independent reports. Check repeated file warnings and reconcile reports of the same study before reporting study counts.

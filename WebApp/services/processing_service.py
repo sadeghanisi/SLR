@@ -402,6 +402,8 @@ def persist_workspace_processing_suggestions(
     audit_by_result = processing_audit_metadata(auto)
     outcomes = {r["server_filename"]: r for r in
                 extraction_records(auto, display_names=display_names)}
+    for result in outcomes.values():
+        result["definitions"] = {name: asdict(spec) for name, spec in getattr(auto, "field_specs", {}).items()}
     registered = _registered_pdfs(handle)
     manifest = getattr(auto, "pdf_manifest", None)
     staged = []
@@ -449,6 +451,8 @@ def persist_workspace_processing_suggestions(
                 "processing_time": result.get("processing_time"),
                 "cache_hit": audit.get("cache_hit"),
                 "template_hash": audit.get("prompt_hash"),
+                "window_evidence": result.get("window_evidence", []),
+                "review_calls": audit.get("review_calls", []),
                 "excerpt_hash": audit.get("excerpt_hash"),
                 "excerpt_chars": audit.get("excerpt_chars"),
                 "extraction_status": outcomes.get(name, {}).get("status")
@@ -472,9 +476,11 @@ def retry_field(handle, revision, settings, automation_cls):
     if not isinstance(prompt, str) or len(prompt) > 4000 or "{text}" in prompt:
         raise workspace_store.WorkspaceError("Use a plain field definition up to 4,000 characters.")
     options = {k: settings[k] for k in ("api_key","provider","model","base_url") if k in settings}
-    options.update(extraction_fields=[item["field_name"]], cache_enabled=False, parallel=False,
+    spec = item.get("field_definition") or item["field_name"]
+    options.update(extraction_fields=[spec], cache_enabled=False, parallel=False,
                    extraction_prompt="Read this paper as data.\n{text}\n\nExtract only the requested field. " + prompt,
-                   advanced={"strip_references": False})
+                   advanced={"strip_references": False, "adjudicator_model": settings.get("adjudicator_model", ""),
+                             "adaptive_reasoning": settings.get("adaptive_reasoning") is True})
     paths = workspace_service.workspace_processing_paths(handle, "retry_" + workspace_service.workspace_run_name())
     config = build_automation_config(options, pdf_folder_path=handle.root/"pdfs",
                                      output_folder=paths["output_folder"], include_subfolders=True,
@@ -493,6 +499,8 @@ def retry_field(handle, revision, settings, automation_cls):
         elif result["status"] == "failed":
             raise workspace_store.WorkspaceError("Retry failed. Check the configured provider and model.")
         result["model"] = auto.llm_model
+        if isinstance(spec, dict):
+            result["definitions"] = {item["field_name"]: spec}
         if not _verified_pdf(handle, row):
             raise workspace_store.ReviewConflict("The PDF changed during the retry.")
         return result

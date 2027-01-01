@@ -492,7 +492,10 @@ class AbstractScreener:
                 raise ValueError("Unknown confidence value")
             decision = _normalise_decision(data.get("decision", ""))
             evidence = screening_evidence(data, "rationale", title + "\n" + abstract, criteria or "")
-            if decision == DECISION_EXCLUDE and evidence == UNVERIFIED:
+            criterion = data.get("criterion")
+            grounded = (isinstance(criterion, str) and 0 < len(criterion.strip()) <= 250
+                        and criterion in (criteria or "") and re.search(r"\w", criterion))
+            if decision == DECISION_EXCLUDE and (evidence == UNVERIFIED or not grounded):
                 decision = DECISION_FLAG
             return AbstractScreeningResult(
                 record_id=rid,

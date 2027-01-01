@@ -19,6 +19,8 @@ class AdvancedConfigDialog:
         # LLM generation
         "temperature": 0.05,
         "max_tokens": 4000,
+        "adjudicator_model": "",
+        "adaptive_reasoning": False,
         "request_timeout": 90,
         "max_retries": 3,
         "retry_delay": 0.5,
@@ -114,6 +116,15 @@ class AdvancedConfigDialog:
             ent.grid(row=r, column=1, sticky=tk.W, padx=(8, 0))
             ttk.Label(frm, text=tip, foreground="#777", font=("Segoe UI", 8),
                       wraplength=340).grid(row=r, column=2, sticky=tk.W, padx=(10, 0))
+
+        self._reviewer = tk.StringVar(value=cfg["adjudicator_model"])
+        self._adaptive = tk.BooleanVar(value=cfg["adaptive_reasoning"])
+        ttk.Label(frm, text="Second reviewer model ID").grid(row=5, column=0, sticky=tk.W, pady=5)
+        ttk.Entry(frm, textvariable=self._reviewer).grid(row=5, column=1, columnspan=2, sticky=tk.EW, padx=8)
+        ttk.Label(frm, text="Optional. A different model on this provider receives selected passages. "
+                  "Extra charges may apply.", wraplength=445).grid(row=6, column=0, columnspan=3, sticky=tk.W)
+        ttk.Checkbutton(frm, text="Adapt reasoning for supported Qwen and DeepSeek endpoints",
+                        variable=self._adaptive).grid(row=7, column=0, columnspan=3, sticky=tk.W, pady=6)
 
     # ── Text Handling tab ────────────────────────────────────────────────────
 
@@ -219,6 +230,9 @@ class AdvancedConfigDialog:
         # LLM vars
         for key, (var, typ) in self._llm_vars.items():
             cfg[key] = float(var.get()) if typ == "float" else int(var.get())
+
+        cfg["adjudicator_model"] = self._reviewer.get().strip()
+        cfg["adaptive_reasoning"] = self._adaptive.get()
 
         # Text vars
         for key, var in self._text_vars.items():

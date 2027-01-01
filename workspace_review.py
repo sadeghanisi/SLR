@@ -84,7 +84,9 @@ def insert_field(conn, decision_id, name, value, evidence, note="", state="pendi
 def field_value(result, name):
     values = result.get("fields") or {}
     value = values.get(name, "") if result.get("status") != "failed" else ""
-    evidence = {k: values.get(name+"_"+k, "") for k in ("quote","offset","page","section","context")}
+    evidence = {k: values.get(name+"_"+k, "") for k in ("quote","offset","page","section","context","passage_id")}
+    if name in result.get("definitions", {}):
+        evidence["field_definition"] = result["definitions"][name]
     return value, evidence, "" if value else result.get("error") or "No verified value"
 
 
@@ -154,7 +156,9 @@ def review_field(root, revision, action, *, value="", note="", retry=None):
         item = current(conn, revision)
         reviewer = store.DEFAULT_REVIEWER_ID
         value = value.strip() if action == "correct" else item["value"]
-        evidence = {key: item.get(key, "") for key in ("quote","offset","page","section","context")}
+        evidence = {key: item.get(key, "") for key in ("quote","offset","page","section","context","passage_id")}
+        if item.get("field_definition"):
+            evidence["field_definition"] = item["field_definition"]
         if action == "correct":
             if not note.strip():
                 raise store.WorkspaceError("Give a page or source note for the correction.")

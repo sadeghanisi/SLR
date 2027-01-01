@@ -32,10 +32,11 @@ from enum import Enum
 from version import VERSION as __version__
 from paper_evidence import (
     UNVERIFIED, ordered_byline, screening_evidence, source_details,
-    text_windows, verify_fields,
+    text_windows,
 )
+import evidence_review as review
 
-CACHE_SCHEMA_VERSION = "5"
+CACHE_SCHEMA_VERSION = "6"
 _PDF_EXTRACTION_LOCK = threading.Lock()
 
 
@@ -140,6 +141,7 @@ class ScreeningResult:
     processing_time: float = 0.0
     text_length:     int   = 0
     api_tokens_used: int   = 0
+    window_evidence: list  = field(default_factory=list)
 
 
 @dataclass
@@ -220,11 +222,11 @@ def validate_extraction_fields(fields):
         raise ValueError("Enter at least one extraction field.")
     reserved = {"filename", "display_filename", "server_filename", "processing_time",
                 "api_tokens_used", "status", "error", "pdf_id", "stage"}
-    for name in fields:
+    for name in review.parse_fields(fields):
         if not isinstance(name, str):
             raise ValueError("Field names must be text.")
         key = name.lower().replace(" ", "_").replace("-", "_")
-        if (not key.strip() or key in reserved or key.endswith(("_quote", "_offset", "_page", "_section", "_context"))
+        if (not key.strip() or key in reserved or key.endswith(("_quote", "_offset", "_page", "_section", "_context", "_passage_id"))
                 or key.startswith("_") or name != name.strip()):
             raise ValueError(f"Duplicate or reserved extraction field: {name}")
         reserved.add(key)
@@ -329,11 +331,26 @@ class SystematicReviewAutomation:
         ]
 
         validate_extraction_fields(self.extraction_fields)
+        self.adjudicator_model = adv.get("adjudicator_model", "")
+        if not isinstance(self.adjudicator_model, str):
+            raise ValueError("Provide a model ID for the second reviewer.")
+        self.adjudicator_model = self.adjudicator_model.strip()
+        if self.adjudicator_model.casefold() == self.llm_model.strip().casefold():
+            raise ValueError("Select a different model for independent review.")
+        self.adaptive_reasoning = adv.get("adaptive_reasoning") is True
+        self.review_max_tokens = int(adv.get("review_max_tokens", self.max_output_tokens))
+        if self.review_max_tokens < 1:
+            raise ValueError("The review token budget must be positive.")
+        self._advanced_config_for_cache.update(adjudicator_model=self.adjudicator_model,
+                                               adaptive_reasoning=self.adaptive_reasoning,
+                                               review_max_tokens=self.review_max_tokens)
         self.screening_prompt = screening_prompt or self._default_screening_prompt()
         if any(marker in self.screening_prompt.lower() for marker in
                ("[define here", "[edit in", "[your topic", "[add your")):
             raise ValueError("Complete the eligibility criteria before running this review.")
         self.extraction_prompt = extraction_prompt or self._default_extraction_prompt()
+        self.field_specs = review.parse_fields(self.extraction_fields, self.extraction_prompt)
+        self.extraction_fields = list(self.field_specs)
         for template in (self.screening_prompt, self.extraction_prompt):
             _render_paper_prompt(template, "preview")
         self.pdf_manifest = None
@@ -346,10 +363,10 @@ class SystematicReviewAutomation:
         # LLM
         try:
             self.llm_manager = None if self.dry_run else self._init_llm()
+            self.adjudicator = (self._init_llm(self.adjudicator_model)
+                                if self.adjudicator_model and not self.dry_run else None)
         except Exception:
-            for handler in self.logger.handlers[:]:
-                handler.close()
-                self.logger.removeHandler(handler)
+            self.close()
             raise
 
         try:
@@ -410,9 +427,10 @@ class SystematicReviewAutomation:
 
     def close(self):
         try:
-            closer = getattr(self.llm_manager, 'close', None)
-            if callable(closer):
-                closer()
+            for manager in (getattr(self, "llm_manager", None), getattr(self, "adjudicator", None)):
+                closer = getattr(manager, "close", None)
+                if callable(closer):
+                    closer()
         finally:
             for handler in self.logger.handlers[:]:
                 handler.close()
@@ -439,7 +457,7 @@ class SystematicReviewAutomation:
 
     # ── LLM init ────────────────────────────────────────────────────────────
 
-    def _init_llm(self) -> LLMManager:
+    def _init_llm(self, model=None) -> LLMManager:
         try:
             llm_options = dict(self.llm_kwargs)
             llm_options.setdefault('timeout', self.request_timeout)
@@ -450,10 +468,10 @@ class SystematicReviewAutomation:
             mgr = LLMManager(
                 provider_name=self.llm_provider,
                 api_key=self.api_key,
-                model=self.llm_model,
+                model=model or self.llm_model,
                 **llm_options,
             )
-            self.logger.info(f"LLM ready: {self.llm_provider} / {self.llm_model}")
+            self.logger.info(f"LLM ready: {self.llm_provider} / {model or self.llm_model}")
             return mgr
         except Exception as e:
             self.logger.error(f"LLM init failed: {e}")
@@ -521,7 +539,9 @@ class SystematicReviewAutomation:
             'provider_profile': self._provider_cache_metadata(),
             'model': self.llm_model,
             'prompt_hash': _sha256_json(prompt),
-            'extraction_fields_hash': _sha256_json(self.extraction_fields),
+            'extraction_fields_hash': _sha256_json(self.field_specs),
+            'review_policy_hash': _sha256_json([review.FIELD_RULES, review.SCREEN_REVIEW, review.FIELD_REVIEW,
+                                               review.ABSENCE_REVIEW]),
             'advanced_config_hash': _sha256_json(self._advanced_config_for_cache),
         }
         if kind == 'screening' and stage == "Title/Abstract":
@@ -577,6 +597,8 @@ class SystematicReviewAutomation:
             'excerpt_chars': cache_context.get('excerpt_chars'),
             'window_count': cache_context.get('window_count', 1),
             'verification_hashes': cache_context.get('verification_hashes', []),
+            'review_calls': cache_context.get('review_calls', []),
+            'window_evidence': cache_context.get('window_evidence', []),
             'provider': provider_profile.get('provider'),
             'provider_profile': cache_context.get('provider_profile'),
             'model': cache_context.get('model'),
@@ -827,6 +849,8 @@ class SystematicReviewAutomation:
         """Returns (response_text, tokens_used)."""
         if self.stop_event.is_set():
             raise InterruptedError("Stopped by user")
+        effort = kwargs.pop("effort", "none")
+        options = review.reasoning_options(self.llm_provider, self.llm_model, self.adaptive_reasoning, effort)
         try:
             return self.llm_manager.chat_completion_with_tokens(
                 messages,
@@ -834,7 +858,7 @@ class SystematicReviewAutomation:
                 retry_delay=self.retry_delay_base,
                 retry_jitter=self.retry_jitter,
                 retry_stop_event=self.stop_event,
-                **kwargs,
+                **kwargs, **options,
             )
         finally:
             self._sync_llm_call_metadata()
@@ -852,6 +876,7 @@ class SystematicReviewAutomation:
                 retry_stop_event=self.stop_event,
                 temperature=self.temperature,
                 max_tokens=self.max_output_tokens,
+                **review.reasoning_options(self.llm_provider, self.llm_model, self.adaptive_reasoning, "none"),
             )
         finally:
             self._sync_llm_call_metadata()
@@ -1095,6 +1120,74 @@ class SystematicReviewAutomation:
             {"role": "user", "content": _render_paper_prompt(self.screening_prompt, snippet)},
         ], snippet
 
+    def _review_call(self, context, stage, instruction, payload, effort):
+        """A failed challenge leaves the claim unresolved. Keep audit metadata, never private reasoning."""
+        if self.stop_event.is_set():
+            raise InterruptedError("Stopped by user")
+        messages = [{"role": "system", "content": instruction},
+                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
+        model = self.adjudicator_model or self.llm_model
+        manager = self.adjudicator or self.llm_manager
+        options = review.reasoning_options(self.llm_provider, model, self.adaptive_reasoning, effort)
+        event = dict(stage=stage, model=model, request_hash=_sha256_json(messages), tokens=0,
+                     effort=effort if options else "provider default", status="unresolved")
+        context.setdefault("review_calls", []).append(event)
+        try:
+            response, tokens = manager.chat_completion_with_tokens(
+                messages, temperature=0, max_tokens=self.review_max_tokens,
+                retry_max_attempts=max(1, self.max_retries+1), retry_delay=self.retry_delay_base,
+                retry_jitter=self.retry_jitter, retry_stop_event=self.stop_event, **options)
+            event["tokens"] = tokens
+            if (self.max_retries > 0 and options.get("enable_thinking")
+                    and (response is None or isinstance(response, str) and not response.strip())):
+                # A provider may consume the entire output budget on reasoning. Retry
+                # the identical question once. Never retry a substantive veto.
+                event["status"] = "empty"
+                answer, additional = self._review_call(context, stage, instruction, payload, "none")
+                return answer, tokens + additional
+            return _parse_json_response(response), tokens
+        except InterruptedError:
+            raise
+        except (ValueError, LLMCallError, NotImplementedError):
+            event["status"] = "failed"
+            return {}, event["tokens"]
+
+    def _document_decision(self, doc, findings, records, context):
+        include = ScreeningDecision.LIKELY_INCLUDE.value
+        exclude = ScreeningDecision.LIKELY_EXCLUDE.value
+        flag = ScreeningDecision.FLAG_FOR_HUMAN.value
+        raw = {r["decision"] for r in records}
+        decision, evidence = findings[0]
+        if len(raw) != 1:
+            # No majority voting. Retain all pro/con evidence for human adjudication.
+            return flag, UNVERIFIED, 0
+        proposal = records[0]["decision"]
+        if proposal not in (include, exclude):
+            return decision, evidence, 0
+        verified = [r for r in records if r["passage_id"] and r["criterion"]]
+        if proposal == exclude and not verified:
+            return flag, evidence, 0
+        if len(records) == 1 and (verified or not self.adjudicator):
+            return decision, evidence, 0
+        if not self.adjudicator:
+            if len(verified) != len(records) or len({r["criterion"] for r in verified}) > 1:
+                return flag, UNVERIFIED, 0
+            return decision, evidence, 0
+        pool, payload = review.screen_material(doc, records, self.screening_prompt)
+        if not pool:
+            return flag, UNVERIFIED, 0
+        result, used = self._review_call(context, "document", review.SCREEN_REVIEW, payload, "high")
+        pid = result.get("passage_id")
+        choice = pool.get(pid) if isinstance(pid, str) else None
+        rule = result.get("criterion")
+        if (result.get("decision") != proposal or result.get("conflict") is not False
+                or not choice or not isinstance(rule, str) or not 0 < len(rule.strip()) <= 250
+                or rule not in self.screening_prompt or not re.search(r"\w", rule)
+                or review.EvidenceIndex(doc.text).locate(choice.text) != (choice.text, choice.start)):
+            return flag, UNVERIFIED, used
+        context["review_calls"][-1].update(status="verified", passage_id=pid)
+        return proposal, f"Criterion: {rule}\nSource: {choice.text}", used
+
     def screen_article(self, text: str, filename: str, stage: str = "Full-text") -> ScreeningResult:
         start = time.time()
         tokens = 0
@@ -1124,8 +1217,9 @@ class SystematicReviewAutomation:
 
         try:
             parts = [(0, text)] if stage == "Title/Abstract" else self._windows(text)
-            findings = []
-            for _, part in parts:
+            findings, records = [], []
+            doc = review.Document(text)
+            for offset, part in parts:
                 messages, snippet = self._screening_messages(part, stage)
                 raw, used = self._llm_call(messages, temperature=self.temperature,
                                            max_tokens=min(1500, self.max_output_tokens))
@@ -1142,26 +1236,35 @@ class SystematicReviewAutomation:
                 decision = data['decision']
                 if evidence == UNVERIFIED and decision == ScreeningDecision.LIKELY_EXCLUDE.value:
                     decision = ScreeningDecision.FLAG_FOR_HUMAN.value
+                record = review.screen_record(doc, offset, snippet, data, self.screening_prompt)
+                records.append(record)
+                if decision == ScreeningDecision.LIKELY_EXCLUDE.value and not (
+                        record["criterion"] and record["passage_id"]):
+                    decision = ScreeningDecision.FLAG_FOR_HUMAN.value
                 findings.append((decision, evidence))
-            include = ScreeningDecision.LIKELY_INCLUDE.value
-            exclude = ScreeningDecision.LIKELY_EXCLUDE.value
-            decisions = {item[0] for item in findings}
+            cache_context["window_evidence"] = [
+                dict(start=r["start"], end=r["end"], decision=r["decision"],
+                     passage_id=r["passage_id"], criterion_hash=_hash_utf8(r["criterion"]))
+                for r in records]
             decision, evidence = findings[0]
-            if len(decisions) > 1:
-                # A later section can introduce eligibility. Never exclude on mixed evidence.
-                if include in decisions and exclude not in decisions:
-                    decision, evidence = next(x for x in findings if x[0] == include)
-                else:
-                    decision, evidence = ScreeningDecision.FLAG_FOR_HUMAN.value, UNVERIFIED
+            if stage != "Title/Abstract":
+                decision, evidence, used = self._document_decision(doc, findings, records, cache_context)
+                tokens += used
+                with self._lock:
+                    self.stats["total_api_tokens"] += used
             notes = ["Check source evidence"] if evidence == UNVERIFIED else []
-            if len(findings) > 1:
-                notes.append(f"{len(findings)} sections reviewed")
-                if len(decisions) > 1:
-                    notes.append("Mixed section decisions, review full paper")
+            if len(records) > 1:
+                notes.append(f"{len(records)} sections reviewed")
+            if len({r["decision"] for r in records}) > 1:
+                notes.append("Mixed section decisions, review full paper")
+            if any(not r["passage_id"] or not r["criterion"] for r in records):
+                notes.append("Unverified window evidence retained for review")
+            if cache_context.get("review_calls"):
+                notes.append("Document review " + cache_context["review_calls"][-1]["status"])
             result = ScreeningResult(
                 filename=filename, decision=decision, reasoning=evidence, notes=" | ".join(notes),
                 stage=stage, processing_time=time.time() - start,
-                text_length=cache_context['excerpt_chars'], api_tokens_used=tokens,
+                text_length=cache_context['excerpt_chars'], api_tokens_used=tokens, window_evidence=records,
             )
 
             cache_data = asdict(result)
@@ -1212,6 +1315,10 @@ class SystematicReviewAutomation:
 
     # ── Extraction ───────────────────────────────────────────────────────────
 
+    def _field_instructions(self):
+        return review.FIELD_RULES + "\n" + json.dumps([s.instruction() for s in self.field_specs.values()],
+                                                      ensure_ascii=False)
+
     def _extraction_messages(self, text):
         chunk = self._smart_truncate(text, self.max_text_chars)
 
@@ -1225,7 +1332,7 @@ class SystematicReviewAutomation:
                 f'    {json.dumps(safe)}: "extracted value, or Not reported",',
             ])
         qa_prompt = (
-            _render_paper_prompt(self.extraction_prompt, chunk) + "\n\n"
+            _render_paper_prompt(self.extraction_prompt, chunk) + "\n\n" + self._field_instructions() + "\n"
             "Apply the Quote-Then-Answer method for every field:\n"
             "  1. Copy the shortest unique continuous source span supporting the value as field_quote. "
             "If a value repeats, add a few adjacent words. Use the byline for authors. "
@@ -1258,11 +1365,18 @@ class SystematicReviewAutomation:
         raw, tokens = self._llm_call(messages, temperature=self.temperature, max_tokens=self.max_output_tokens)
         return _parse_json_response(raw), tokens
 
-    def _verify_window(self, raw, chunk, authors, context):
-        values, issues = verify_fields(self.extraction_fields, raw, chunk, authors)
-        keys = {f: f.lower().replace(" ", "_").replace("-", "_") for f in issues}
-        # Do not use an omitted field as a claim of absence.
-        targets = {f: k for f, k in keys.items() if isinstance(raw.get(k), str) and raw[k].strip()}
+    def _verify_window(self, raw, chunk, authors, context, doc, start):
+        window = (start, start + len(chunk))
+        values, issues = doc.verify(self.field_specs, raw, window, authors)
+        # Even a verbatim copy of a typed answer needs a separate check of its meaning.
+        for name, spec in self.field_specs.items():
+            if name in values and (spec.definition or spec.type != "text"):
+                issues[name] = "interpretation requires a second reading"
+                for suffix in ("", "_quote", "_offset", "_passage_id"):
+                    values.pop(name+suffix, None)
+        targets = {f: self.field_specs[f].key for f in issues if
+                   isinstance(raw.get(self.field_specs[f].key), str) and raw[self.field_specs[f].key].strip()
+                   and self.field_specs[f].section in doc.ranges}
         if not targets:
             return values, issues, 0
         # Blind second reading. Keep the field definitions but omit the model's proposed answers.
@@ -1275,7 +1389,8 @@ class SystematicReviewAutomation:
              "citations and comparisons when asked for the authors' own findings. Check for contrary "
              "evidence. Report only directly supported answers. Return only valid JSON."},
             {"role": "user", "content": _render_paper_prompt(self.extraction_prompt, chunk) +
-             "\n\nSecond search. Apply the original field definitions. Use the requested format. "
+             "\n\nSecond search. Apply the original field definitions. Use the requested format. " +
+             self._field_instructions() + "\n"
              "Choose a short, exact, identifying phrase (ideally 4 to 10 words on the same line). "
              "Preserve the original Markdown and spelling, including hyphens. Never join passages. "
              "If absent after searching, write Not reported for both strings. Never provide a quote "
@@ -1291,24 +1406,89 @@ class SystematicReviewAutomation:
         second = _parse_json_response(response)
         if not isinstance(second, dict):
             return values, issues, tokens
-        checked, reasons = verify_fields(targets, second, chunk, authors, confirmed=targets)
-        first, _ = verify_fields(targets, raw, chunk, authors, confirmed=targets)
+        specs = {n: self.field_specs[n] for n in targets}
+        checked, reasons = doc.verify(specs, second, window, authors, confirmed=targets)
+        first, _ = doc.verify(specs, raw, window, authors, confirmed=targets)
+        challenge = {}
         for name, key in targets.items():
             candidate = raw[key].strip().casefold()
             answer = second.get(key)
-            same = isinstance(answer, str) and answer.strip().casefold() == candidate
+            if not isinstance(answer, str) or not answer.strip():
+                continue
+            same = answer.strip().casefold() == candidate
+            spec = specs[name]
+            source = None
             if same and name in first and not (candidate == "not reported" and name in reasons):
-                # Both readings agree. Prefer the first exact citation if available.
                 source = first
-            elif name in checked and (same or candidate == "not reported"
-                                      or (name not in first and checked[name] != "Not reported")):
+            elif name in checked and (same or candidate == "not reported"):
                 source = checked
+            # Absence requires two independent searches of all in-scope text.
+            if source and source[name] == "Not reported" and not (same and name in first and name in checked):
+                source = None
+            ambiguous = not same or source is None
+            interpretive = source and source[name] != "Not reported" and spec.type in {
+                "boolean", "number", "percent", "family", "version"}
+            if (self.adjudicator and (ambiguous or interpretive)) or (
+                    same and not source and candidate != "not reported" and (spec.definition or spec.type != "text")):
+                challenge[name] = spec
+                issues[name] = "needs support from a complete source statement"
+            elif source:
+                for suffix in ("", "_quote", "_offset", "_passage_id"):
+                    if name + suffix in source:
+                        values[name + suffix] = source[name + suffix]
+                issues.pop(name)
             else:
                 issues[name] = reasons.get(name, "readings disagree, verify the source")
-                continue
-            for suffix in ("", "_quote", "_offset"):
-                values[name + suffix] = source[name + suffix]
-            issues.pop(name)
+        if challenge:
+            readings = (raw, second)
+            pools, payload = review.extraction_material(doc, challenge, window, readings,
+                                                        self.extraction_prompt, authors)
+            if self.adjudicator:
+                for name, spec in challenge.items():
+                    if name in pools or not (first.get(name) == "Not reported" or
+                                             checked.get(name) == "Not reported"):
+                        continue
+                    bounds = doc.ranges[spec.section]
+                    # Absence cannot be inferred from ranked passages or a clipped section.
+                    if doc.scope(spec, *window) != bounds or bounds[1]-bounds[0] > 6000:
+                        continue
+                    if any(n.get(name) not in (None, "Not reported") for n in (first, checked)):
+                        continue
+                    payload_absent = dict(source_hash=doc.digest, fields={spec.key: spec.instruction()},
+                                          instructions=self.extraction_prompt.replace("{text}", ""),
+                                          section=doc.text[bounds[0]:bounds[1]])
+                    result, used = self._review_call(context, "absence", review.ABSENCE_REVIEW,
+                                                     payload_absent, "high")
+                    tokens += used
+                    pair = result.get(spec.key)
+                    if isinstance(pair, dict) and pair.get("value") == pair.get("quote") == "Not reported":
+                        source = first if name in first else checked
+                        for suffix in ("", "_quote", "_offset"):
+                            values[name+suffix] = source[name+suffix]
+                        issues.pop(name)
+                        context["review_calls"][-1]["status"] = "absence confirmed"
+            if pools:
+                disagreement = any(raw[specs[n].key].strip().casefold() !=
+                                   second[specs[n].key].strip().casefold() for n in pools)
+                recovery = any(n not in first and n not in checked for n in pools)
+                effort = "high" if disagreement else "medium" if recovery else "none"
+                result, used = self._review_call(context, "fields", review.FIELD_REVIEW, payload, effort)
+                tokens += used
+                accepted = []
+                for name, pool in pools.items():
+                    spec = specs[name]
+                    resolved, reason = review.resolve_field(doc, spec, pool, result.get(spec.key),
+                                                           readings, window, authors)
+                    if reason:
+                        issues[name] = reason
+                    else:
+                        values.update(resolved)
+                        accepted.append(resolved[name+"_passage_id"])
+                        issues.pop(name)
+                if accepted:
+                    context["review_calls"][-1].update(
+                        status="verified" if len(accepted) == len(pools) else "partial",
+                        passage_ids=accepted)
         return values, issues, tokens
 
     def _combine_windows(self, windows, text, filename):
@@ -1322,7 +1502,12 @@ class SystematicReviewAutomation:
             if len({v[name].casefold() for _, v in candidates}) > 1:
                 issues[name] = "conflicting section values"
                 continue
+            if candidates and errors:
+                issues[name] = errors[0]
+                continue
             if not candidates:
+                if not errors and not any(name in values for _, values, _ in windows):
+                    errors.append("no in-scope evidence was reviewed")
                 if errors:
                     issues[name] = errors[0]
                 else:
@@ -1331,9 +1516,13 @@ class SystematicReviewAutomation:
             start, values = candidates[0]
             quote = values[name + "_quote"]
             offset = start + values[name + "_offset"]
-            fields.update({name: values[name], name+"_quote": quote, name+"_offset": offset})
+            fields.update({name: values[name], name+"_quote": quote, name+"_offset": offset,
+                           name+"_passage_id": values[name+"_passage_id"]})
             for key, value in source_details(text, offset, quote, pages, self.skip_pages+1).items():
                 fields[name + "_" + key] = value
+            section = self.field_specs[name].section
+            if section not in {"full", "body"}:
+                fields[name+"_section"] = section.title()
         return fields, issues
 
     def extract_data(self, text: str, filename: str) -> ExtractionResult:
@@ -1367,6 +1556,7 @@ class SystematicReviewAutomation:
         try:
             schema = self._generate_dynamic_schema()
             windows = []
+            doc = review.Document(text)
             for start_offset, chunk in self._windows(text):
                 raw, used = self._extract_window(chunk, schema)
                 tokens += used
@@ -1374,7 +1564,7 @@ class SystematicReviewAutomation:
                     self.stats['total_api_tokens'] += used
                 if not isinstance(raw, dict):
                     raise ValueError("Invalid extraction response")
-                checked, problems, used = self._verify_window(raw, chunk, authors, cache_context)
+                checked, problems, used = self._verify_window(raw, chunk, authors, cache_context, doc, start_offset)
                 tokens += used
                 with self._lock:
                     self.stats['total_api_tokens'] += used
@@ -1594,14 +1784,16 @@ class SystematicReviewAutomation:
 
     def _screening_headers(self) -> List[str]:
         return ["filename", "decision", "stage", "reasoning", "notes",
-                "processing_time", "text_length", "api_tokens_used", "display_filename"]
+                "processing_time", "text_length", "api_tokens_used", "display_filename", "window_evidence"]
 
     def _extraction_headers(self) -> List[str]:
-        columns = [name + suffix for name in self.extraction_fields for suffix in ("", "_quote", "_offset", "_page", "_section", "_context")]
+        columns = [name + suffix for name in self.extraction_fields for suffix in ("", "_quote", "_offset", "_page", "_section", "_context", "_passage_id")]
         return ["filename", "display_filename", *columns, "processing_time", "api_tokens_used", "status", "error"]
 
     def _report_row(self, result):
         row = asdict(result)
+        if "window_evidence" in row:
+            row["window_evidence"] = _canonical_json(row["window_evidence"])
         fields = row.pop("fields", {})
         row["display_filename"] = self.display_names.get(result.filename, result.filename)
         return {**fields, **row}

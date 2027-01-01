@@ -183,7 +183,7 @@ def generate_workspace_exports(store, workspace_root: str | Path, options: dict 
     if fields:
         files.append(_write_csv(export_folder, "workspace_extraction_fields.csv", fields, [
             "record_id", "pdf_id", "title", "display_name", "screening_status", "field_name", "state",
-            "value", "approved_value", "quote", "page", "section", "context", "offset", "note",
+            "value", "approved_value", "quote", "page", "section", "context", "offset", "passage_id", "note",
             "reviewer_id", "created_at", "model", "retry_model", "automation_run_id", "revision", "decision_id",
         ]))
     if links:

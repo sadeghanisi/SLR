@@ -140,8 +140,8 @@ class PromptEditorDialog:
         frm.rowconfigure(2, weight=1)
 
         info = ("These field names become the columns in your CSV and Excel output.\n"
-                "Add, remove, or rename fields to match your research domain.\n"
-                "One field name per line. Spaces are replaced with underscores automatically.")
+                "Enter a label or name | type | section | definition on each line.\n"
+                "Example  accuracy | percent | abstract | Absolute test accuracy")
         ttk.Label(frm, text=info, foreground="#555", wraplength=800,
                   justify=tk.LEFT).grid(row=0, column=0, sticky="ew", pady=(0, 6))
 
@@ -286,9 +286,11 @@ JSON FORMAT NOTE
             self.nb.select(1)
             return False
 
-        raw_fields = [ln.strip().replace(' ', '_')
-                      for ln in self.fields_text.get(1.0, tk.END).splitlines()
-                      if ln.strip()]
+        raw_fields = []
+        for line in self.fields_text.get(1.0, tk.END).splitlines():
+            if line.strip():
+                name, separator, specification = line.strip().partition("|")
+                raw_fields.append(name.strip().replace(" ", "_") + separator + specification)
         if not raw_fields:
             messagebox.showerror("Validation", "At least one extraction field is required.")
             self.nb.select(2)

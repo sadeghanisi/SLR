@@ -2,6 +2,19 @@
 
 All notable changes to SLR Assistant are documented in this file.
 
+## 3.6.2
+
+- Check quotations within the requested section and preserve their original PDF pages and character offsets. Ambiguous sections go to review.
+- Assess long papers across all screening windows. Keep each window's evidence and flag conflicting decisions or unsupported exclusions.
+- Give source passages stable IDs and reconstruct selected quotations directly from the document.
+- Define the field type, permitted section and meaning alongside its name. Family and evaluated version can be extracted separately. Existing field lists still work.
+- Search for alternative source passages when a quotation cannot be verified. Keep unresolved fields out of completed results.
+- Check complete source statements for negation, numerical signs, units and measurement context.
+- Optionally request a second model on the same provider to check difficult decisions and field evidence. Human approvals remain separate.
+- Optionally adjust reasoning effort on supported compatible endpoints. When retries are enabled, repeat an empty reasoning response once without extended reasoning. Record review requests and outcomes in the audit ledger and isolate caches by review settings.
+
+The new provider options are off by default. Enabling them can increase usage and cost. Back up closed workspaces before upgrading.
+
 ## 3.6.1
 
 - Check numerical signs, percentages and units against the source excerpt. Flag conflicting quantities for review.

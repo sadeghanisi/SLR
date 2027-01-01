@@ -185,7 +185,7 @@ reviewSummary: null,
     S.lastQueueMeta = S.lastImportSummary = S.reviewSummary = null;
     S.workspaceExports = [];
     for (const id of ["refSearchInput", "refFileInput", "pdfFileInput", "decisionFilter",
-                      "searchResults", "reviewStageFilter", "reviewOriginFilter", "reviewStatusFilter", "screenCriteria", "pdfScreenPrompt", "extractionFields"]) {
+                      "searchResults", "reviewStageFilter", "reviewOriginFilter", "reviewStatusFilter", "screenCriteria", "pdfScreenPrompt", "adjudicatorModel", "extractionFields"]) {
       const field = document.getElementById(id);
       if (field) {
         field.value = "";
@@ -1537,6 +1537,10 @@ renderImportSummary(S.lastImportSummary);
         include_subfolders: $("#includeSubfoldersCheck").checked,
         screening_prompt: $("#pdfScreenPrompt").value || undefined,
         extraction_fields: fields,
+        advanced: {
+          adjudicator_model: $("#adjudicatorModel").value.trim(),
+          adaptive_reasoning: $("#adaptiveReasoning").checked,
+        },
       };
 
       setButtonLoading($("#startProcessBtn"), true, "Processing...");
@@ -1911,13 +1915,14 @@ meta.innerHTML = [
 
   function renderField(item) {
     const final = ["approved", "corrected"].includes(item.state);
-    const location = [item.page && "p. " + item.page, item.section].filter(Boolean).join(" · ");
+    const location = [item.page && "p. " + item.page, item.section, item.passage_id].filter(Boolean).join(" · ");
     const value = item.value || "Needs review";
     return `<details class="field-entry" data-revision="${escHtml(item.revision)}">
       <summary><span class="field-state ${final ? "field-complete" : ""}">${escHtml(item.state)}</span>
         ${escHtml(item.display_name)} · ${escHtml(item.field_name)} · ${escHtml(value)}</summary>
       <p><strong>${escHtml(item.title)}</strong></p>
       <p>${escHtml(item.retry_model || item.model)} · Screening ${escHtml(item.screening_status)}</p>
+      ${item.field_definition ? `<p>${escHtml([item.field_definition.type, item.field_definition.section, item.field_definition.definition].filter(Boolean).join(" · "))}</p>` : ""}
       ${item.note ? `<p>${escHtml(item.note)}</p>` : ""}
       ${item.quote ? `<blockquote>${escHtml(item.quote)}</blockquote>` : ""}
       ${location ? `<p>${escHtml(location)}</p>` : ""}
@@ -1996,8 +2001,10 @@ meta.innerHTML = [
       if (action === "correct") body.value = row.querySelector(".field-value").value;
       if (action === "retry") {
         const model = getActiveModel();
-        if (!confirm(`Retry this field using ${model}? The selected provider will receive the paper and field definition. API fees may apply.`)) return;
+        const reviewer = $("#adjudicatorModel").value.trim();
+        if (!confirm(`Retry this field using ${model}${reviewer ? " and reviewer " + reviewer : ""}? The selected provider will receive the paper and field definition. API fees may apply.`)) return;
         Object.assign(body, { model, provider: $("#providerSelect").value, api_key: $("#apiKeyInput").value,
+                              adjudicator_model: reviewer, adaptive_reasoning: $("#adaptiveReasoning").checked,
                               base_url: $("#baseUrlInput").value, instruction: body.note });
       }
     }

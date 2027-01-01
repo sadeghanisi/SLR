@@ -405,11 +405,20 @@
             </div>
           </div>
           <div class="form-group">
-            <label class="checkbox-label" title="The first pass reads the opening excerpt. An unsupported exclusion goes to full-text review. Errors and exclusions with a matching quote stop that PDF.">
+            <label class="checkbox-label" title="The first pass reads the opening excerpt. An unsupported exclusion goes to full-text review. Errors and exclusions with matching criteria and source evidence stop that PDF.">
               <input type="checkbox" id="twoStageCheck">
               Two-stage screening
               <span class="help-icon">?</span>
             </label>
+          </div>
+          <div class="form-group">
+            <label for="adjudicatorModel">Second reviewer model ID (optional)</label>
+            <input type="text" id="adjudicatorModel" class="input-text" autocomplete="off" placeholder="Different model on this provider">
+            <small>The reviewer receives selected passages and criteria on this provider. Extra calls may cost more.</small>
+          </div>
+          <div class="form-group">
+            <label class="checkbox-label"><input type="checkbox" id="adaptiveReasoning"> Adapt reasoning for evidence checks</label>
+            <small>For supported Qwen and DeepSeek models on compatible endpoints. Other models keep provider defaults.</small>
           </div>
           <div class="form-group">
             <label class="checkbox-label" title="Skips papers that were already successfully processed in previous runs.">
@@ -494,6 +503,12 @@
               </button>
             </div>
             <textarea id="extractionFields" class="input-textarea" rows="8" placeholder="title&#10;authors&#10;publication_year&#10;study_design&#10;sample_size&#10;main_findings&#10;conclusions&#10;limitations"></textarea>
+            <details>
+              <summary>Define a type and source section</summary>
+              <p>Enter a name alone or use <code>name | type | section | definition</code>.</p>
+              <p><code>accuracy | percent | abstract | Absolute test accuracy of the proposed method</code></p>
+              <p>Types include text, number, percent, boolean, family and version. Sections include full, byline, abstract, body, introduction, methods, results, discussion and conclusion. An unclear section goes to review.</p>
+            </details>
             <div class="enhance-revert-bar" id="extractionFieldsRevertBar" style="display:none">
               <span class="enhance-revert-msg">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6L9 17l-5-5"/></svg>

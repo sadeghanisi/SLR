@@ -2,7 +2,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/version-3.6.1-blue?style=for-the-badge)](https://github.com/sadeghanisi/SLR/releases)
+[![Version](https://img.shields.io/badge/version-3.6.2-blue?style=for-the-badge)](https://github.com/sadeghanisi/SLR/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-yellow?style=for-the-badge&logo=python)](https://python.org)
 [![Providers](https://img.shields.io/badge/AI%20Providers-13-purple?style=for-the-badge)](#ai-provider-quick-reference)
@@ -74,8 +74,10 @@ When no workspace is open, the Web App remains in Legacy Mode for one-off runs. 
 ### Full-Text Processing and Extraction
 
 - PDF text extraction cascade: PyMuPDF4LLM, pdfplumber, then PyPDF2 fallback
-- Optional two-stage screening with an opening excerpt followed by full-text assessment. An exclusion without a matching source excerpt proceeds to the second pass. A supported exclusion or a processing error stops that paper.
+- Optional two-stage screening with an opening excerpt followed by full-text assessment. An exclusion without a matching source excerpt and eligibility rule proceeds to the second pass. A supported exclusion or a processing error stops that paper.
 - Long papers use overlapping sections. Quotes include character offsets, PDF pages, surrounding text and recognized headings. Extra sections and verification requests can increase provider charges.
+- Enter one field per line. To restrict a field to a source section, use a definition such as `accuracy | percent | abstract | Absolute test accuracy of the proposed method`. Verified passages retain their IDs in exports.
+- Optionally enter a different reviewer model ID on the same provider for independent evidence checks. Adaptive reasoning is available for supported Qwen and DeepSeek models through Custom OpenAI-Compatible. Both options start off and may increase cost.
 - The model searches again for missing or ambiguous values. Check the evidence and the original article before relying on any output.
 - Structured extraction keeps verified fields when other fields fail. Check the error column on partial rows and confirm each excerpt supports the answer before using it.
 - JSON cache to avoid repeat LLM calls when the same inputs/configuration are reused
@@ -116,7 +118,7 @@ The browser-based interface is located in `WebApp/`. It is a local-only UI for a
 | Local settings | Provider, model, Base URL, and criteria can persist; API keys are not saved |
 | AI processing run summary | Displays run-level identified, screened, included, excluded, flagged, and failed counts. These are not human-final PRISMA-ready counts |
 
-Version `3.6.1` includes a redesigned Workspace start screen and navigation, a persistent human review queue foundation, AI suggestions treated as non-final, human Include / Exclude / Maybe decisions as final, reference-list search/pagination with `Showing X of Y` copy, recent workspace cards, and workspace export generation for PRISMA-ready reporting data and a methods disclosure draft. AI suggestions are not final decisions in workspace mode; a human Include / Exclude / Maybe decision is required.
+Version `3.6.2` includes a redesigned Workspace start screen and navigation, a persistent human review queue foundation, AI suggestions treated as non-final, human Include / Exclude / Maybe decisions as final, reference-list search/pagination with `Showing X of Y` copy, recent workspace cards, and workspace export generation for PRISMA-ready reporting data and a methods disclosure draft. AI suggestions are not final decisions in workspace mode; a human Include / Exclude / Maybe decision is required.
 
 If the review queue shows fewer records than you imported, check the queue filters. For example, importing 900 references may still show only 5 queue rows when Status is set to Suggested, or when the origin filter is set to PDF-only records.
 

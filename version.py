@@ -5,5 +5,5 @@ Change VERSION here, then run:
     python scripts/sync_version.py
 """
 
-VERSION = "3.6.1"
+VERSION = "3.6.2"
 VERSION_TAG = f"v{VERSION}"

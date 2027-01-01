@@ -235,9 +235,10 @@ def _explicit_value(key, text):
     return False
 
 
-def verify_fields(names, data, chunk, authors="", *, confirmed=()):
+def verify_fields(names, data, chunk, authors="", *, confirmed=(), index=None):
     """Keep individually supported fields. Inferences and absences require a second reading."""
-    index = EvidenceIndex(chunk)
+    supplied = index is not None
+    index = index or EvidenceIndex(chunk)
     values, issues = {}, {}
     for name in names:
         key = name.lower().replace(" ", "_").replace("-", "_")
@@ -263,7 +264,7 @@ def verify_fields(names, data, chunk, authors="", *, confirmed=()):
             heading = re.search(r"(?im)^[ \t#*_]*abstract\b", chunk[:5000]) if is_byline else None
             # A name can recur in correspondence and citations. Only the
             # identified byline is relevant to a first-author field.
-            located = (EvidenceIndex(chunk[:heading.start()]).locate(quote) if heading
+            located = (EvidenceIndex(chunk[:heading.start()]).locate(quote) if heading and not supplied
                        else index.locate(quote))
             if not located:
                 issues[name] = "source excerpt not verified"
