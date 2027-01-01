@@ -2,6 +2,19 @@
 
 All notable changes to SLR Assistant are documented in this file.
 
+## 3.6.1
+
+- Check numerical signs, percentages and units against the source excerpt. Flag conflicting quantities for review.
+- Route unsupported exclusions to review and continue past an unverified first-pass exclusion during two-stage screening.
+- Recheck ambiguous interpretations against the paper. Keep conflicting answers out of completed fields.
+- Search again before recording a missing value. Flag explicit labeled values that contradict a missing answer.
+- Process long papers in overlapping sections. Keep original text order and flag conflicting section results.
+- Resolve quotes to unique passages and export PDF pages, document offsets, section headings and nearby text when available.
+- Review, correct, reject and retry individual fields in Web App workspaces. Preserve revisions and export approved values separately.
+- Suggest preprint and publication links after deduplication. Reviewers can confirm or dismiss a link while retaining both reports.
+
+Back up closed workspaces before upgrading. Opening a workspace upgrades its database to schema 6. Field review starts with new processing runs. Verification and long documents may use extra model requests.
+
 ## 3.6.0
 
 - Match arXiv BibTeX eprints to their report DOIs and recognize equivalent author-name formats. Preserve distinct publication identifiers.

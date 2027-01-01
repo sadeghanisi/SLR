@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from version import VERSION, VERSION_TAG
+import workspace_review
 from atomic_files import atomic_write_text, atomic_open, atomic_output
 from spreadsheet_safety import csv_cell, literal_workbook
 
@@ -27,6 +28,8 @@ EXPORT_FILENAMES = (
     "workspace_ai_suggestions.csv",
     "workspace_human_decisions.csv",
     "workspace_full_text_exclusions.csv",
+    "workspace_extraction_fields.csv",
+    "workspace_study_links.csv",
     "prisma_ready_counts.json",
     "prisma_ready_counts.csv",
     "methods_disclosure.md",
@@ -173,8 +176,18 @@ def generate_workspace_exports(store, workspace_root: str | Path, options: dict 
         full_text_exclusions = store.get_full_text_exclusion_rows(root)
         counts = store.get_prisma_ready_counts(root)
         metadata = store.get_export_metadata(root)
+        fields = workspace_review.fields(root)
+        links = workspace_review.links(root)
 
     files = []
+    if fields:
+        files.append(_write_csv(export_folder, "workspace_extraction_fields.csv", fields, [
+            "record_id", "pdf_id", "title", "display_name", "screening_status", "field_name", "state",
+            "value", "approved_value", "quote", "page", "section", "context", "offset", "note",
+            "reviewer_id", "created_at", "model", "retry_model", "automation_run_id", "revision", "decision_id",
+        ]))
+    if links:
+        files.append(_write_csv(export_folder, "workspace_study_links.csv", links, list(links[0])))
     files.append(_write_csv(export_folder, "workspace_screening_decisions.csv", screening_rows, SCREENING_DECISION_FIELDS))
     files.append(_write_xlsx(export_folder, "workspace_screening_decisions.xlsx", "Screening decisions", screening_rows, SCREENING_DECISION_FIELDS))
     review_item_rows = [
@@ -439,7 +452,9 @@ def _methods_disclosure_text(metadata: dict, counts: dict) -> str:
         "",
         "- PRISMA-ready counts are derived from the current workspace database and should be checked before reporting.",
         "- Counts marked not_available indicate data that is not yet represented accurately in the workspace schema.",
-        "- This export does not include dual-reviewer agreement, conflict resolution, risk of bias, quality appraisal, OCR status, or extraction workflow data.",
+        "- Field exports distinguish proposed values from approved or corrected values. Check the screening status separately.",
+        "- Suggested publication links require confirmation. Reports remain separate in the counts.",
+        "- This export does not include dual-reviewer agreement, conflict resolution, risk of bias, quality appraisal or OCR status.",
         "- The software does not replace human methodological judgment.",
         "",
     ])

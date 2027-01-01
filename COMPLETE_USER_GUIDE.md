@@ -9,6 +9,16 @@ Screening shows a source excerpt when the proposed wording can be located. A war
 
 An extraction marked **partial** retains the verified fields. Check the error column for unresolved fields. A blank unresolved field needs review. “Not reported” is the model's assessment of the supplied excerpt. Counts of complete extractions exclude partial rows. An included paper can have a failed extraction.
 
+In the Web App, open **Results → Workspace Review Queue → Review extracted fields**. Check the page, surrounding text and section when available. The page is the PDF page number, counting the first page as 1. The offset counts characters from the start of the converted document after any skipped pages. Quotes that occur more than once need a longer identifying passage.
+
+- **Approve original** accepts a pending value. **Save correction** requires a source note. A correction does not inherit the original quotation.
+- **Reject** leaves the approved value blank. **Retry field** reads that PDF again using the currently selected provider and model. Enter the precise field definition in the note before retrying. The new proposal requires review.
+- **History** shows revisions for the current suggestion. Processing a PDF again starts a fresh set of proposals. Previous revisions stay in the workspace database. Export current decisions before reprocessing.
+- **Workspace Exports** includes a field CSV when available. Filter by human screening status and use the approved value column. The processing spreadsheets retain the original AI output.
+- After deduplication, open **Review preprint and publication links**. Compare author lists and publication details. Confirm or dismiss suggested links. The link CSV records this choice. Record and PDF counts continue to count separate reports.
+
+The workspace stores evidence excerpts and field revisions locally even when full-text retention is off. Back up closed workspaces before opening them with a newer release. Prior exports are unchanged. Field review applies to new runs.
+
 For author order, link the PDF to a citation before processing. The converter uses page geometry for recognizable multi-column headers. First-author checks use family names from citations in surname-first format. Check complex layouts against the PDF.
 
 ---
@@ -765,12 +775,11 @@ In the **Setup** tab, click **"Advanced Config"** to access fine-tuning options.
 - 100,000 characters is about 15,000 words — enough for any typical research paper.
 - Reduce if you encounter "too long" errors.
 
-**Enable Smart Truncation (default: on):**
-- When a paper is too long, the tool intelligently cuts sections in the least important parts (middle of the methods section) and always preserves the abstract, introduction, and conclusions.
-- Keep this enabled for best results.
+**Section boundaries**
 
-**Preserve Sections:**
-- Sections the tool will always keep even when truncating: abstract, introduction, methods, results, discussion, conclusion.
+The default limit applies per request. Full-text screening and extraction read the converted text in overlapping sections, keeping the original order. When available, paragraph and section boundaries guide splits. Mixed eligibility decisions and conflicting extracted values may require human review. Skipped cover pages, removed references and images without readable text are outside this coverage.
+
+Verification may send a second request for missing or ambiguous fields. Budget for additional requests on long papers and review each "Not reported" answer before using it.
 
 ### AI Behavior Settings
 
@@ -1010,14 +1019,9 @@ You are charged for both input tokens (what you send to the AI) and output token
 
 ---
 
-### "Text too long" or papers are being truncated
+### When a model rejects a long input
 
-**Cause**: The PDF contains more text than the set limit (default: 100,000 characters).
-
-**Solution**:
-- This is normal and handled automatically. The tool preserves the most important sections (abstract, introduction, results, conclusion) and truncates the least important.
-- You can increase the **Max Text Characters** limit in Advanced Config if you believe important content is being cut.
-- If papers are books or very long theses, this limit may need to be increased to 200,000.
+Reduce **Max Text Characters** in Advanced Config. Leave room for the instructions and the model response. Smaller sections can require more calls. If the converted text is incomplete, check the PDF for scanned pages, tables and figures that need manual review.
 
 ---
 
@@ -1226,7 +1230,7 @@ These shortcuts work when the application window is in focus:
 
 **Token**: A unit of text processed by AI. Roughly 4 characters or ¾ of an English word. AI providers charge per token.
 
-**Two-stage processing** runs an opening excerpt through the screen first. An error or likely exclusion stops processing for that PDF. Check first-pass flags and exclusions against the source.
+**Two-stage processing** runs an opening excerpt through the screen first. An error or an exclusion with a matching excerpt stops processing for that PDF. An unsupported exclusion proceeds to full-text review. Check first-pass flags and exclusions against the source.
 
 **Model**: A specific version of an AI (e.g., gpt-5.4-mini is one model made by OpenAI). Different models have different capabilities and prices.
 
@@ -1244,7 +1248,7 @@ These shortcuts work when the application window is in focus:
 
 ---
 
-*This guide covers the tool's full functionality as of version 3.6.0*
+*This guide covers the tool's full functionality as of version 3.6.1*
 
 *For systematic reviews, always consult your institution's research methods guidance and report AI-assisted screening transparently in your methods section.*
 
@@ -1254,7 +1258,7 @@ These shortcuts work when the application window is in focus:
 
 The SLR Assistant includes a **browser-based web application** in the `WebApp/` folder. This is an alternative to the desktop GUI. Everything runs locally in your browser and on a Flask server bound to `127.0.0.1` on your own computer. It is not intended for public deployment, shared servers, or multi-user hosting.
 
-Version `3.6.0` includes a redesigned Workspace start screen and navigation, a persistent human review queue foundation, AI suggestions treated as non-final, human Include / Exclude / Maybe decisions as final, reference-list search and pagination, recent workspace cards, and workspace export bundles with PRISMA-ready counts and a methods disclosure draft generated from the workspace database. AI results are stored as suggestions; human decisions are stored separately as final decisions. The Web App also labels Workspace Mode versus Legacy Mode and explains filtered queue counts so large imports are not confused with small filtered review views.
+Version `3.6.1` includes a redesigned Workspace start screen and navigation, a persistent human review queue foundation, AI suggestions treated as non-final, human Include / Exclude / Maybe decisions as final, reference-list search and pagination, recent workspace cards, and workspace export bundles with PRISMA-ready counts and a methods disclosure draft generated from the workspace database. AI results are stored as suggestions; human decisions are stored separately as final decisions. The Web App also labels Workspace Mode versus Legacy Mode and explains filtered queue counts so large imports are not confused with small filtered review views.
 
 ### What Is Different About the Web App?
 
@@ -1408,7 +1412,7 @@ Drag PDF files onto the upload zone. After uploading, a **PDF file table** appea
 - **Parallel Processing**: Process multiple PDFs simultaneously (faster). Default: on.
 - **Max Workers**: Number of simultaneous processes (default: 3). Reduce to 1–2 if you see rate-limit errors.
 - **Rate Delay (s)**: Request spacing used to reduce provider rate-limit errors. Increase to 2-3 seconds for rate-sensitive providers, and reduce Max Workers if errors continue.
-- **Two-stage screening** starts with an opening excerpt. A likely exclusion or error stops that paper before the full-text stage. Both stage decisions remain available for review. The processing counts use distinct files.
+- **Two-stage screening** starts with an opening excerpt. An exclusion without a matching excerpt proceeds to full-text review. An error or an exclusion with matching evidence stops that paper. Both stage decisions remain available for review. The processing counts use distinct files.
 - **Reuse cached model results** requires matching source text, exact rendered messages, provider, model and processing settings. Old cache entries use a different format and will miss.
 - **Keep full paper text on disk** is off initially. Turn it on only if you want an additional text copy for the viewer. To remove those copies from a workspace, use **Clear workspace text copies**. This covers the whole project, including text shared by several PDFs. The originals, saved results, quotes, exports and decision history remain.
 - **Attach PDF** on an imported reference links a new report to the reference. The generic upload area accepts independent reports. Check repeated file warnings and reconcile reports of the same study before reporting study counts.
@@ -1420,7 +1424,7 @@ Drag PDF files onto the upload zone. After uploading, a **PDF file table** appea
 Both text areas have an **Enhance** button that sends the current text to your AI and returns an improved, structured version. You can revert to the original text with one click.
 
 - **Screening prompt** requires eligibility criteria. Write plain instructions or place one `{text}` marker in the instructions to specify where the excerpt belongs.
-- **Extraction fields** accepts one field per line. Each response must contain both an answer and a matching source quote, or “Not reported” for both. The exported quote offsets refer to the actual excerpt. Check the original article to verify each inference. Failed extractions remain visible separately from successful ones.
+- **Extraction fields** accepts one field per line. Each response must contain both an answer and a matching source quote, or “Not reported” for both. The exported quote offsets refer to the converted document. Check the original article to verify each inference. Failed extractions remain visible separately from successful ones.
 
 Click **Start Processing** to begin. The **Processing Monitor** shows live progress, counts by decision, files per minute, token usage, and a timestamped log.
 

@@ -50,7 +50,7 @@ def test_independent_field_validation_and_author_order():
                   city="Boston", city_quote="Boston", date="Not reported", date_quote="Birth",
                   region="Not reported", region_quote="Not reported")
     values, issues = verify_fields(["first_author","count","city","date","region"], fields,
-                                   "A. Kim, J. Doe studied 20 patients in Boston.", "Kim, A.; Doe, J.")
+                                   "A. Kim, J. Doe studied 20 patients in Boston.", "Kim, A.; Doe, J.", confirmed={"region"})
     assert set(issues) == {"first_author", "count", "date"}
     assert values["city"] == "Boston" and values["region"] == "Not reported"
     assert values["region_offset"] is None
@@ -84,6 +84,7 @@ def test_abstract_screen_unsupported_claim_is_marked_for_review():
         json.dumps(dict(decision="Exclude",rationale="Invented benchmark",confidence="High")), 1))
     result = ingestion.AbstractScreener(model)._screen_one(dict(title="A study"), "Human studies")
     assert result.rationale == UNVERIFIED and result.confidence == "Low"
+    assert result.decision == ingestion.DECISION_FLAG
 
 
 def test_partial_schema_never_caches_incomplete_values(tmp_path, monkeypatch):

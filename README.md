@@ -2,7 +2,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/version-3.6.0-blue?style=for-the-badge)](https://github.com/sadeghanisi/SLR/releases)
+[![Version](https://img.shields.io/badge/version-3.6.1-blue?style=for-the-badge)](https://github.com/sadeghanisi/SLR/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-yellow?style=for-the-badge&logo=python)](https://python.org)
 [![Providers](https://img.shields.io/badge/AI%20Providers-13-purple?style=for-the-badge)](#ai-provider-quick-reference)
@@ -62,6 +62,8 @@ Router profiles such as OpenRouter send paper text through an additional third p
 - Show a workspace progress panel with persistent counts for sources, records, PDFs, review items, AI suggestions, human decisions, and pending/final statuses
 - Show AI suggestions separately from human final decisions
 - Persist human Include / Exclude / Maybe decisions with rationale and reviewer metadata
+- Review fields in **Results → Workspace Review Queue**. Approve, correct, reject or retry one value. Export current field decisions with their evidence.
+- Review suggested preprint and publication links after deduplication. Both source records remain available for screening.
 - Require an exclusion reason for full-text excludes
 - Generate workspace reporting data under workspace `exports/`, including decision CSV/XLSX files, AI and human decision exports, full-text exclusion exports, PRISMA-ready counts, a methods disclosure draft, and an export manifest
 
@@ -72,7 +74,9 @@ When no workspace is open, the Web App remains in Legacy Mode for one-off runs. 
 ### Full-Text Processing and Extraction
 
 - PDF text extraction cascade: PyMuPDF4LLM, pdfplumber, then PyPDF2 fallback
-- Optional two-stage screening with an opening excerpt followed by full-text assessment. A likely exclusion or error stops the second pass.
+- Optional two-stage screening with an opening excerpt followed by full-text assessment. An exclusion without a matching source excerpt proceeds to the second pass. A supported exclusion or a processing error stops that paper.
+- Long papers use overlapping sections. Quotes include character offsets, PDF pages, surrounding text and recognized headings. Extra sections and verification requests can increase provider charges.
+- The model searches again for missing or ambiguous values. Check the evidence and the original article before relying on any output.
 - Structured extraction keeps verified fields when other fields fail. Check the error column on partial rows and confirm each excerpt supports the answer before using it.
 - JSON cache to avoid repeat LLM calls when the same inputs/configuration are reused
 - Excel, CSV, summary report, and audit ledger outputs
@@ -112,7 +116,7 @@ The browser-based interface is located in `WebApp/`. It is a local-only UI for a
 | Local settings | Provider, model, Base URL, and criteria can persist; API keys are not saved |
 | AI processing run summary | Displays run-level identified, screened, included, excluded, flagged, and failed counts. These are not human-final PRISMA-ready counts |
 
-Version `3.6.0` includes a redesigned Workspace start screen and navigation, a persistent human review queue foundation, AI suggestions treated as non-final, human Include / Exclude / Maybe decisions as final, reference-list search/pagination with `Showing X of Y` copy, recent workspace cards, and workspace export generation for PRISMA-ready reporting data and a methods disclosure draft. AI suggestions are not final decisions in workspace mode; a human Include / Exclude / Maybe decision is required.
+Version `3.6.1` includes a redesigned Workspace start screen and navigation, a persistent human review queue foundation, AI suggestions treated as non-final, human Include / Exclude / Maybe decisions as final, reference-list search/pagination with `Showing X of Y` copy, recent workspace cards, and workspace export generation for PRISMA-ready reporting data and a methods disclosure draft. AI suggestions are not final decisions in workspace mode; a human Include / Exclude / Maybe decision is required.
 
 If the review queue shows fewer records than you imported, check the queue filters. For example, importing 900 references may still show only 5 queue rows when Status is set to Suggested, or when the origin filter is set to PDF-only records.
 

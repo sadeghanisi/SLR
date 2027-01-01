@@ -12,8 +12,8 @@ authors:
     affiliation: University of Surrey
 repository-code: https://github.com/sadeghanisi/SLR
 license: MIT
-version: 3.6.0
-date-released: 2026-12-31
+version: 3.6.1
+date-released: 2027-01-01
 abstract: Local-first, AI-assisted tool for systematic and scoping review workflows.
 keywords:
   - systematic literature review

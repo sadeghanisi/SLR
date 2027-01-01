@@ -120,8 +120,8 @@ class AdvancedConfigDialog:
     def _build_text_tab(self, frm, cfg):
         frm.columnconfigure(1, weight=1)
         rows = [
-            ("Max characters per paper:", "max_chars", "int",
-             "Maximum characters extracted from each PDF. Larger = more context, higher cost."),
+            ("Max characters per request:", "max_chars", "int",
+             "Long papers use multiple overlapping sections. Smaller sections can increase API calls."),
             ("Stage-1 chars (two-stage):", "two_stage_chars", "int",
              "Characters used for the first pass over the opening excerpt when two-stage is enabled."),
             ("Skip first N pages:", "skip_pages", "int",

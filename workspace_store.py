@@ -16,6 +16,7 @@ import sqlite3
 import uuid
 import os
 from atomic_files import atomic_write_text
+import workspace_review
 from url_privacy import redact_url
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
@@ -30,7 +31,7 @@ except Exception:  # pragma: no cover - defensive for standalone use
     VERSION = "unknown"
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 _READ_SNAPSHOT = ContextVar('workspace_read_snapshot', default=None)
 DATABASE_NAME = "workspace.sqlite3"
 WORKSPACE_JSON = "workspace.json"
@@ -328,7 +329,7 @@ def migrate(root: str | Path) -> None:
     with _workspace_migration_connection(workspace_root, metadata) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute('BEGIN IMMEDIATE')
-        statements = _schema_statements()
+        statements = _schema_statements() + workspace_review.SCHEMA
         for statement in statements:
             if 'CREATE INDEX' in statement or 'CREATE UNIQUE INDEX' in statement:
                 continue
@@ -381,6 +382,10 @@ def migrate(root: str | Path) -> None:
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations(version, name, applied_at) VALUES (?, ?, ?)",
             (5, "persistent_pdf_review_scopes", utc_now()),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, name, applied_at) VALUES (?, ?, ?)",
+            (6, "field_reviews_and_study_links", utc_now()),
         )
 
 
@@ -832,6 +837,7 @@ def apply_reference_deduplication(root: str | Path, *, fuzzy_threshold: int = 90
                     ),
                 )
 
+        workspace_review.suggest_links(conn, utc_now())
         stats = _dedup_stats(conn)
         workspace_id_row = conn.execute(
             "SELECT value FROM workspace_meta WHERE key = ?",
@@ -1549,6 +1555,8 @@ def add_ai_suggestion(
     cache_key: str = "",
     automation_run_id: str | None = None,
     metadata: dict[str, Any] | None = None,
+    extraction: dict | None = None,
+    field_names=(),
 ) -> dict[str, Any]:
     stage_value = _normalize_stage(stage)
     decision_value = _normalize_decision(decision, actor_type=ACTOR_AI)
@@ -1576,6 +1584,8 @@ def add_ai_suggestion(
             automation_run_id=automation_run_id,
             metadata=metadata or {},
         )
+        if extraction and stage_value == REVIEW_STAGE_FULL_TEXT:
+            workspace_review.record_fields(conn, decision_id, extraction, field_names)
         _recalculate_review_item_status(conn, item_id)
         _insert_audit_event(
             conn,

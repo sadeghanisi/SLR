@@ -2811,3 +2811,19 @@ body {
   color: var(--ink-muted);
   flex-shrink: 0;
 }
+
+/* Workspace evidence and publication review */
+.evidence-review { margin: 14px 0; color: var(--navy); font-size: .88rem; overflow-wrap: anywhere; }
+.evidence-review details { border-top: 1px solid var(--border-strong); }
+.evidence-review summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
+.evidence-review details[open] > summary { color: var(--navy-light); }
+.evidence-review .field-entry { margin: 4px 0; padding: 0 12px; background: var(--navy-soft); border: none; }
+.evidence-review .field-entry[open] { padding-bottom: 12px; }
+.evidence-review .field-entry p { margin: 6px 0; }
+.evidence-review .field-entry blockquote { margin: 10px 0; padding: 10px 14px; border-left: 3px solid var(--lamp); white-space: pre-wrap; }
+.evidence-review .field-entry label { display: block; margin: 9px 0; }
+.evidence-review .field-entry input { width: 100%; margin-top: 3px; }
+.evidence-review .filter-row { flex-wrap: wrap; margin: 10px 0; }
+.evidence-review .field-history { white-space: pre-wrap; }
+.evidence-review .field-state { font-weight: 500; color: var(--flag); margin-right: 8px; }
+.evidence-review .field-complete { color: var(--accept); }

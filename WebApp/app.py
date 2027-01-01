@@ -35,6 +35,7 @@ from ingestion import (
 from housing_enhanced import SystematicReviewAutomation
 from version import VERSION, VERSION_TAG
 import workspace_store
+import workspace_review
 from workspace_store import (
     WORKSPACE_PDF_TOKEN,
     UnsafeWorkspacePath,
@@ -586,6 +587,65 @@ def api_workspace_close():
         return jsonify(_workspace_response())
     finally:
         job_guard.release(reservation)
+
+
+@app.route("/api/workspace/fields", methods=["GET"])
+def api_workspace_fields():
+    try:
+        root = _require_workspace().root
+        if request.args.get("revision"):
+            return jsonify(history=workspace_review.history(root, request.args["revision"]))
+        offset = max(0, request.args.get("offset", 0, type=int))
+        return jsonify(workspace_review.fields(root, offset=min(offset, 2**31-1), limit=40))
+    except WorkspaceError as exc:
+        return jsonify(error=str(exc)), 400
+
+
+@app.route("/api/workspace/fields", methods=["POST"])
+@_input_mutation
+def api_review_field():
+    try:
+        handle = _require_workspace()
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or not isinstance(data.get("revision"), str):
+            raise WorkspaceError("Select a current field.")
+        revision, action = data["revision"], data.get("action")
+        retry = None
+        if action == "retry":
+            retry = processing_service.retry_field(handle, revision, data, SystematicReviewAutomation)
+        item = workspace_review.review_field(handle.root, revision, action, note=data.get("note",""),
+                                             value=data.get("value",""), retry=retry)
+        return jsonify(item=item)
+    except workspace_store.ReviewConflict as exc:
+        return jsonify(error=str(exc)), 409
+    except WorkspaceError as exc:
+        return jsonify(error=str(exc)), 400
+    except (OSError, ValueError, RuntimeError, TypeError):
+        return jsonify(error="Could not retry the field. Check the source and model settings."), 400
+
+
+@app.route("/api/workspace/study-links", methods=["GET"])
+def api_workspace_study_links():
+    try:
+        return jsonify(items=workspace_review.links(_require_workspace().root))
+    except WorkspaceError as exc:
+        return jsonify(error=str(exc)), 400
+
+
+@app.route("/api/workspace/study-links", methods=["POST"])
+@_input_mutation
+def api_study_link_review():
+    try:
+        handle = _require_workspace()
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or not isinstance(data.get("revision"), str):
+            raise WorkspaceError("Select a current study link.")
+        workspace_review.decide_link(handle.root, data["revision"], data.get("state"))
+        return jsonify(ok=True)
+    except workspace_store.ReviewConflict as exc:
+        return jsonify(error=str(exc)), 409
+    except WorkspaceError as exc:
+        return jsonify(error=str(exc)), 400
 
 
 @app.route("/api/workspace/review/queue", methods=["GET"])

@@ -173,6 +173,11 @@ reviewSummary: null,
 
   function resetProjectView() {
     screenedById.clear();
+    S.fieldOffset = 0;
+    for (const kind of ["field","study"]) {
+      $("#" + kind + "Review").open = false;
+      $("#" + kind + "ReviewRows").replaceChildren();
+    }
     S.reviewOffset = 0;
     S.refState = { page: 1, perPage: 50, q: "" };
     S.refFilePath = S.refFileName = S.pdfFolder = "";
@@ -1687,6 +1692,8 @@ renderImportSummary(S.lastImportSummary);
       renderReviewQueueContext(data);
       renderWorkspaceProgress();
       renderReviewQueue(data.items || [], data);
+      loadEvidence("field");
+      loadEvidence("study");
       card.style.display = "block";
     } catch (e) {
       card.style.display = "none";
@@ -1897,7 +1904,130 @@ meta.innerHTML = [
     setButtonLoading(button, false);
   }
 
+  function reviewButton(action, title, disabled = false) {
+    return `<button type="button" class="btn btn-sm btn-secondary" data-evidence-action="${action}"
+                    ${disabled ? "disabled" : ""}>${title}</button>`;
+  }
+
+  function renderField(item) {
+    const final = ["approved", "corrected"].includes(item.state);
+    const location = [item.page && "p. " + item.page, item.section].filter(Boolean).join(" · ");
+    const value = item.value || "Needs review";
+    return `<details class="field-entry" data-revision="${escHtml(item.revision)}">
+      <summary><span class="field-state ${final ? "field-complete" : ""}">${escHtml(item.state)}</span>
+        ${escHtml(item.display_name)} · ${escHtml(item.field_name)} · ${escHtml(value)}</summary>
+      <p><strong>${escHtml(item.title)}</strong></p>
+      <p>${escHtml(item.retry_model || item.model)} · Screening ${escHtml(item.screening_status)}</p>
+      ${item.note ? `<p>${escHtml(item.note)}</p>` : ""}
+      ${item.quote ? `<blockquote>${escHtml(item.quote)}</blockquote>` : ""}
+      ${location ? `<p>${escHtml(location)}</p>` : ""}
+      ${item.context ? `<details><summary>Surrounding text</summary><p>${escHtml(item.context)}</p></details>` : ""}
+      <label>Corrected value<input class="input-text field-value" value="${escHtml(item.value)}" maxlength="12000"></label>
+      <label>Source note for correction, or field definition for retry
+        <input class="input-text field-note" maxlength="4000" placeholder="Page and supporting evidence, or what to look for"></label>
+      <div class="filter-row">
+        ${reviewButton("approve", "Approve original", !item.value || item.state !== "pending")}
+        ${reviewButton("correct", "Save correction")}
+        ${reviewButton("reject", "Reject", item.state === "rejected")}
+        ${reviewButton("retry", "Retry field", final)}
+        ${reviewButton("history", "History")}
+      </div>
+      <div class="field-history" aria-live="polite"></div>
+    </details>`;
+  }
+
+  function renderStudyLink(item) {
+    return `<details class="field-entry" data-revision="${escHtml(item.revision)}">
+      <summary><span class="field-state ${item.state === "confirmed" ? "field-complete" : ""}">${escHtml(item.state)}</span>
+      ${escHtml(item.publication)}</summary>
+      <p><strong>Preprint</strong> · ${escHtml(item.preprint_year)} · ${escHtml(item.preprint_doi)}</p>
+      <p>${escHtml(item.preprint)} · ${escHtml(item.preprint_authors)}</p>
+      <p><strong>Publication</strong> · ${escHtml(item.publication_year)} · ${escHtml(item.journal)} · ${escHtml(item.publication_doi)}</p>
+      <p>${escHtml(item.publication)} · ${escHtml(item.publication_authors)}</p>
+      <div class="filter-row">
+        ${reviewButton("confirmed", "Confirm same study", item.state === "confirmed")}
+        ${reviewButton("dismissed", "Keep separate", item.state === "dismissed")}
+      </div>
+    </details>`;
+  }
+
+  async function loadEvidence(kind) {
+    const panel = $("#" + kind + "Review");
+    if (!S.workspace || !panel.open) return;
+    const fields = kind === "field";
+    const offset = S.fieldOffset || 0;
+    const rows = $("#" + kind + "ReviewRows");
+    const requestId = String(Number(rows.dataset.request || 0) + 1);
+    rows.dataset.request = requestId;
+    try {
+      const endpoint = fields ? `fields?offset=${offset}` : "study-links";
+      const result = await (await api("/api/workspace/" + endpoint)).json();
+      if (requestId !== rows.dataset.request || !S.workspace) return;
+      if (fields && !result.items.length && offset) {
+        S.fieldOffset = 0;
+        return loadEvidence(kind);
+      }
+      rows.innerHTML = result.items.map(fields ? renderField : renderStudyLink).join("");
+      if (!result.items.length) rows.textContent = fields
+        ? "Run PDF processing in this workspace to review extracted values."
+        : "No matching publication versions. Run deduplication after importing reports.";
+      if (fields) {
+        $("#prevFieldPage").disabled = !offset;
+        $("#nextFieldPage").disabled = !result.more;
+        $("#fieldPageLabel").textContent = result.items.length ? `${offset + 1}–${offset + result.items.length}` : "";
+      }
+    } catch (e) {
+      if (requestId === rows.dataset.request) rows.textContent = e.message;
+    }
+  }
+
+  async function reviewEvidence(e) {
+    const btn = e.target.closest("[data-evidence-action]");
+    if (!btn || btn.disabled) return;
+    const row = btn.closest("[data-revision]");
+    const revision = row.dataset.revision;
+    const action = btn.dataset.evidenceAction;
+    const isLink = !!btn.closest("#studyReview");
+    const body = {revision};
+    if (isLink) body.state = action;
+    else {
+      body.action = action;
+      body.note = row.querySelector(".field-note").value;
+      if (action === "correct") body.value = row.querySelector(".field-value").value;
+      if (action === "retry") {
+        const model = getActiveModel();
+        if (!confirm(`Retry this field using ${model}? The selected provider will receive the paper and field definition. API fees may apply.`)) return;
+        Object.assign(body, { model, provider: $("#providerSelect").value, api_key: $("#apiKeyInput").value,
+                              base_url: $("#baseUrlInput").value, instruction: body.note });
+      }
+    }
+    setButtonLoading(btn, true, "Working…");
+    try {
+      if (action === "history") {
+        const log = await (await api("/api/workspace/fields?revision=" + encodeURIComponent(revision))).json();
+        row.querySelector(".field-history").textContent = log.history.map(x =>
+          [x.created_at, x.state, x.value, x.note, x.page && "p. " + x.page, x.quote].filter(Boolean).join(" · ")
+        ).join("\n");
+        return;
+      }
+      const route = isLink ? "study-links" : "fields";
+      const response = await (await api("/api/workspace/" + route, {method:"POST", body})).json();
+      if (isLink) await loadEvidence("study");
+      else row.outerHTML = renderField(response.item);
+      showToast("Workspace review saved", "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      setButtonLoading(btn, false);
+    }
+  }
+
   function initReviewQueue() {
+    $("#evidenceReview").addEventListener("click", reviewEvidence);
+    $("#fieldReview").ontoggle = () => loadEvidence("field");
+    $("#studyReview").ontoggle = () => loadEvidence("study");
+    $("#prevFieldPage").onclick = () => { S.fieldOffset = Math.max(0, (S.fieldOffset || 0) - 40); loadEvidence("field"); };
+    $("#nextFieldPage").onclick = () => { S.fieldOffset = (S.fieldOffset || 0) + 40; loadEvidence("field"); };
     $("#prevReviewPage").onclick = () => { S.reviewOffset = Math.max(0, (S.reviewOffset || 0) - 50); loadReviewQueue(); };
     $("#nextReviewPage").onclick = () => { S.reviewOffset = (S.reviewOffset || 0) + 50; loadReviewQueue(); };
     const stage = $("#reviewStageFilter");

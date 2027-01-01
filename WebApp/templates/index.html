@@ -405,7 +405,7 @@
             </div>
           </div>
           <div class="form-group">
-            <label class="checkbox-label" title="The first pass reads the opening excerpt. Likely exclusions and errors stop before full-text review. Both stages remain available.">
+            <label class="checkbox-label" title="The first pass reads the opening excerpt. An unsupported exclusion goes to full-text review. Errors and exclusions with a matching quote stop that PDF.">
               <input type="checkbox" id="twoStageCheck">
               Two-stage screening
               <span class="help-icon">?</span>
@@ -618,7 +618,24 @@
             <button class="btn btn-sm btn-secondary" id="refreshReviewQueueBtn" type="button">Refresh</button>
           </div>
         </div>
-<div class="review-queue-context" id="reviewQueueContext">
+        <div class="evidence-review" id="evidenceReview">
+          <details id="fieldReview">
+            <summary>Review extracted fields</summary>
+            <p class="review-helper-copy">Open a field to check the source, correct a value or retry extraction. Approving a field does not finalize screening. New runs keep earlier reviews in the workspace history.</p>
+            <div id="fieldReviewRows" aria-live="polite"></div>
+            <div class="filter-row">
+              <button type="button" class="btn btn-sm btn-secondary" id="prevFieldPage">Previous fields</button>
+              <span id="fieldPageLabel"></span>
+              <button type="button" class="btn btn-sm btn-secondary" id="nextFieldPage">Next fields</button>
+            </div>
+          </details>
+          <details id="studyReview">
+            <summary>Review preprint and publication links</summary>
+            <p class="review-helper-copy">Confirm when both reports describe the same study. The original records, DOIs and screening decisions remain separate.</p>
+            <div id="studyReviewRows" aria-live="polite"></div>
+          </details>
+        </div>
+        <div class="review-queue-context" id="reviewQueueContext">
           <div class="review-queue-meta" id="reviewQueueMeta"></div>
           <div class="review-queue-explanation" id="reviewQueueExplanation"></div>
           <div class="review-queue-showing" id="reviewQueueShowing">Showing 0 of 0 review items</div>
@@ -979,7 +996,7 @@
             <dd>Pause in seconds between sending papers to the AI (default: 1.0). Increase to 2.0–3.0 if you see "Too Many Requests" errors.</dd>
 
             <dt>Two-Stage Screening</dt>
-            <dd>The first pass reads an opening excerpt, which may contain a cover page. A likely exclusion or an error stops processing for that paper. The two stages appear separately for review. Counts refer to distinct files.</dd>
+            <dd>The first pass reads an opening excerpt, which may contain a cover page. Errors and exclusions with a matching excerpt stop processing for that paper. An unverifiable exclusion goes to full-text review. The two stages appear separately for review. Counts refer to distinct files.</dd>
 
             <dt>Enable Caching</dt>
             <dd>Reuse verified model results when the exact paper, rendered messages and processing settings match. The separate full-text option keeps text copies on disk for the viewer.</dd>

@@ -227,3 +227,97 @@ def test_rate_limits_track_active_managers():
 def test_release_sync_preserves_dependency_versions():
     source = "cff-version: 1.2.0\nversion: 3.5.3\nRequires Python 3.12.1 and flask 3.1.0\n"
     assert sync_text(source, "4.0.0") == source.replace("version: 3.5.3", "version: 4.0.0")
+
+
+def test_review_one_field_retry_history_export_and_reopen(project, monkeypatch):
+    import csv
+    import pymupdf
+    client, root = project
+    record = ingest(client, "Article,A,2025,,Cohort study\n")["sample"][0]
+    with pymupdf.open() as doc:
+        doc.new_page().insert_text((40, 75), "Introduction.")
+        doc.new_page().insert_text((40, 75), "The cohort enrolled 12 adults.")
+        payload = doc.tobytes()
+    upload = client.post("/api/pdfs/upload", data={
+        "files": (io.BytesIO(payload), "trial.pdf"), "record_id": record["record_id"],
+    })
+    assert upload.status_code == 200
+    pdf, = client.get("/api/pdfs/list").json["files"]
+    suggestion = dict(record_id=record["record_id"], pdf_id=pdf["pdf_id"], stage="full_text",
+                      decision="Likely Include", field_names=["count"],
+                      extraction={"fields": {}, "status": "partial", "error": "unresolved"})
+    store.add_ai_suggestion(root, **suggestion)
+    url = "/api/workspace/fields"
+    item, = client.get(url).json["items"]
+    old = item["revision"]
+    assert client.post(url, json=dict(revision=old, action="approve")).status_code == 400
+    model = Model(dict(count="12", count_quote="12 adults"))
+    monkeypatch.setattr(engine.SystematicReviewAutomation, "_init_llm", lambda self: model)
+    resp = client.post(url, json=dict(revision=old, action="retry", provider="OpenAI", model="demo"))
+    assert resp.status_code == 200, resp.json
+    row = resp.json["item"]
+    assert row["state"] == "pending" and row["value"] == "12" and row["page"] == "2"
+    assert len(model.requests) == 1
+    assert client.post(url, json=dict(revision=old, action="reject")).status_code == 409
+    approved = client.post(url, json=dict(revision=row["revision"], action="approve")).json["item"]
+    assert approved["approved_value"] == "12"
+    assert client.post(url, json=dict(revision=approved["revision"], action="retry")).status_code == 400
+    corrected = client.post(url, json=dict(revision=approved["revision"], action="correct",
+                                           value="11", note="See subgroup on p. 2")).json["item"]
+    assert corrected["approved_value"] == "11" and not corrected.get("quote")
+    client.post("/api/workspaces/close", json={})
+    assert client.post("/api/workspaces/open", json=dict(path=str(root))).status_code == 200
+    assert client.get(url).json["items"][0]["revision"] == corrected["revision"]
+    history = client.get(url + "?revision=" + corrected["revision"]).json["history"]
+    assert [x["state"] for x in history] == ["corrected","approved","pending","pending"]
+    folder = client.post("/api/workspace/exports/generate", json={}).json["export"]["folder"]
+    with (root/folder/"workspace_extraction_fields.csv").open(encoding="utf8") as stream:
+        assert next(csv.DictReader(stream))["approved_value"] == "11"
+    rejected = client.post(url, json=dict(action="reject", revision=corrected["revision"])).json["item"]
+    assert rejected["state"] == "rejected" and not rejected["approved_value"]
+    store.add_ai_suggestion(root, **suggestion)
+    assert client.post(url, json=dict(action="reject", revision=rejected["revision"])).status_code == 409
+    assert client.get(url).json["items"][0]["state"] == "pending"
+    (root/"pdfs"/pdf["name"]).write_bytes(b"changed")
+    fresh = client.get(url).json["items"][0]
+    assert client.post(url, json=dict(action="retry", revision=fresh["revision"])).status_code == 409
+
+
+def test_version_links_persist_and_keep_separate_reports(project):
+    client, root = project
+    rows = ("title,authors,year,journal,doi\n"
+            "A model of planetary motion,Ana Ortiz,2022,arXiv,10.48550/arxiv.2201.01234\n"
+            "A model of planetary motion,Ana Ortiz,2023,Journal,10.1/example\n")
+    upload = client.post("/api/references/upload", data={"file": (io.BytesIO(rows.encode()), "papers.csv")})
+    assert client.post("/api/references/parse", json={"path": upload.json["path"]}).status_code == 200
+    assert client.post("/api/references/deduplicate", json={}).json["remaining"] == 2
+    url = "/api/workspace/study-links"
+    row, = client.get(url).json["items"]
+    assert row["state"] == "suggested"
+    assert client.post(url, json=dict(revision=row["revision"], state="confirmed")).status_code == 200
+    assert client.post(url, json=dict(revision=row["revision"], state="dismissed")).status_code == 409
+    assert client.post("/api/references/deduplicate", json={}).json["remaining"] == 2
+    updated, = client.get(url).json["items"]
+    assert updated["state"] == "confirmed"
+    folder = client.post("/api/workspace/exports/generate", json={}).json["export"]["folder"]
+    assert "confirmed" in (root/folder/"workspace_study_links.csv").read_text(encoding="utf8")
+    assert client.post(url, json=dict(revision=updated["revision"], state="dismissed")).status_code == 200
+    assert len(store.load_records(root)) == 2
+
+
+def test_multiple_reports_get_their_own_evidence_and_status(project):
+    from WebApp.services import processing_service as service
+    client, root = project
+    for name in ("one", "two", "three"):
+        path = root/"pdfs"/(name+".pdf")
+        path.write_bytes(name.encode())
+        store.register_pdf(root, "pdfs/"+path.name, original_filename=path.name)
+    rows = [engine.ScreeningResult(name+".pdf", decision, "source", "") for name, decision in
+            [("one","Likely Include"),("two","Likely Include"),("three","Likely Exclude")]]
+    data = [engine.ExtractionResult("one.pdf", fields={"city":"Bern","city_quote":"Bern"}),
+            engine.ExtractionResult("two.pdf", fields={}, status="partial", error="missing city")]
+    auto = SimpleNamespace(screening_results=rows, extraction_results=data, extraction_fields=["city"])
+    service.persist_workspace_processing_suggestions(web.session["workspace"], auto, display_names={})
+    items = client.get("/api/workspace/fields").json["items"]
+    assert {x["display_name"]: x["value"] for x in items} == {"one.pdf":"Bern", "two.pdf":""}
+    assert store.get_prisma_ready_counts(root)["counts"]["partial_extractions"]["value"] == 1

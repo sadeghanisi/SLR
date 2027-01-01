@@ -1018,7 +1018,7 @@ class SLRAutomationGUI:
                         variable=self.two_stage).grid(row=2, column=0, columnspan=2, sticky=tk.W, pady=(4, 8))
         Tooltip(proc.winfo_children()[-1],
                 "The first pass screens the opening excerpt, which may include a cover page.\n"
-                "A likely exclusion or error stops the second pass. Both stages remain visible.")
+                "Unverified exclusions continue to full text. Errors and supported exclusions stop.")
 
         ttk.Label(proc, text="Max Workers:", style="H.TLabel").grid(row=3, column=0, sticky=tk.W)
         wf = ttk.Frame(proc)
@@ -2450,7 +2450,7 @@ HARDWARE AND SYSTEM REQUIREMENTS
   For models >7B parameters: dedicated GPU with 8–16 GB VRAM
 """),
         "overview": ("""\
-Universal SLR / Scoping Review Assistant  —  v3.6.0
+Universal SLR / Scoping Review Assistant  —  v3.6.1
 ════════════════════════════════════════════════════════
 
 WHAT IS THIS TOOL?
@@ -3840,7 +3840,7 @@ WHAT "NOT REPORTED" MEANS
   This may mean:
     (a) The paper genuinely does not report that item — record it
         as "Not reported" in your data table; this is valid data.
-    (b) The text was truncated during extraction — check the Full
+    (b) Some text may be missing after conversion — check the Full
         Paper Text tab to see if the relevant section was captured.
     (c) The information appears in a table or figure that was not
         extracted as text — check the original PDF directly.
@@ -3980,10 +3980,10 @@ When you see "Not reported" in an extracted field:
   → Record "Not reported" in your data table. This is valid and
      common — lack of reporting is a known methodological limitation.
 
-  CASE B: The text was truncated.
-  → Check the Full Paper Text tab. If the paper text appears cut off,
-     the PDF may have been too long for the token limit. Try increasing
-     Max Tokens in Advanced Config and reprocessing.
+  CASE B: Some pages did not convert.
+  → Check the full paper against the extracted text. Long documents
+     use overlapping sections. Reduce the characters per request if
+     the model cannot handle the input.
 
   CASE C: The data is in a table or figure.
   → PDF text extraction converts tables inconsistently. Check the
@@ -4285,7 +4285,7 @@ Q: How do I report AI use in my methods section?
 ──────────────────────────────────────────────────
   Example text you can adapt:
   "Title and abstract screening was conducted using an AI-assisted
-  screening tool powered by [Provider] [Model] (v3.6.0). Criteria were
+  screening tool powered by [Provider] [Model] (v3.6.1). Criteria were
   defined a priori based on our PICO framework. All Include and Flag
   decisions were independently verified by [reviewer name(s)].
   Data extraction from included full texts applied a Quote-Then-Answer
@@ -4409,7 +4409,7 @@ Q: Why do some extracted values say "Not reported"?
      (Record it as "Not reported" in your data table.)
   2. The item appears in a table or figure that was not captured as
      readable text by the PDF extractor.
-  3. The paper text was truncated at the token limit.
+  3. A page, figure or table failed to convert to readable text.
   4. The AI misidentified the relevant section.
 
   Always verify "Not reported" against the original PDF before
@@ -4457,7 +4457,7 @@ About This Tool
 ═══════════════
 
 Universal SLR / Scoping Review Automation Tool
-Version 3.6.0
+Version 3.6.1
 
 REPOSITORY
 ───────────

@@ -1,5 +1,7 @@
 """Shared, conservative bibliographic matching for the desktop and workspace."""
 import re
+import unicodedata
+from collections import defaultdict
 from html import unescape
 from difflib import SequenceMatcher
 
@@ -88,3 +90,51 @@ def duplicate_links(records, threshold=90):
         else:
             kept.append(idx)
     return links
+
+
+def _study_key(value):
+    return "".join(c for c in unicodedata.normalize("NFKD", unescape(value or "").casefold())
+                   if c.isalnum())
+
+
+def _is_preprint(record):
+    return (normalize_doi(record.get("doi")).startswith(("10.48550/arxiv.", "10.1101/"))
+            or _study_key(record.get("journal")) in {"arxiv", "medrxiv", "biorxiv"})
+
+
+def _first_author(value):
+    first = (value or "").split(";")[0].strip()
+    if not first:
+        return "", ""
+    if "," in first:
+        surname, given = first.split(",", 1)
+    else:
+        parts = first.split()
+        surname, given = parts[-1], " ".join(parts[:-1])
+    return _study_key(surname), _study_key(given)[:1]
+
+
+def study_pairs(records):
+    """Suggest one-to-one version links. Never merge, suppress, or change a screening record."""
+    titles = defaultdict(list)
+    for record in records:
+        key = _study_key(record.get("title"))
+        if len(key) >= 7:
+            titles[key].append(record)
+    for group in titles.values():
+        if len(group) != 2:
+            continue
+        pre, pub = sorted(group, key=_is_preprint, reverse=True)
+        if not _is_preprint(pre) or _is_preprint(pub) or not pub.get("journal"):
+            continue
+        if pre.get("doi") and normalize_doi(pre["doi"]) == normalize_doi(pub.get("doi")):
+            continue
+        author = _first_author(pre.get("authors"))
+        if not all(author) or author != _first_author(pub.get("authors")):
+            continue
+        try:
+            difference = int(pub["year"]) - int(pre["year"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if -1 <= difference <= 4:
+            yield pre["record_id"], pub["record_id"]

@@ -400,7 +400,7 @@ def persist_workspace_processing_suggestions(
     automation_run_id: str | None = None,
 ) -> None:
     audit_by_result = processing_audit_metadata(auto)
-    outcomes = {r["server_filename"]: r.get("status") for r in
+    outcomes = {r["server_filename"]: r for r in
                 extraction_records(auto, display_names=display_names)}
     registered = _registered_pdfs(handle)
     manifest = getattr(auto, "pdf_manifest", None)
@@ -420,6 +420,7 @@ def persist_workspace_processing_suggestions(
     if manifest is not None and not getattr(auto, "stop_event", threading.Event()).is_set() and seen != set(manifest):
         raise ValueError("The processed PDF list differs from the submitted list.")
     for result, pdf_row in staged:
+        name = result["server_filename"]
         record_id = pdf_row.get("record_id") or workspace_store.ensure_record_for_pdf(
             handle.root,
             pdf_row["pdf_id"],
@@ -441,6 +442,8 @@ def persist_workspace_processing_suggestions(
             text_hash=audit.get("text_hash") or result.get("text_hash") or "",
             cache_key=audit.get("cache_key") or "",
             automation_run_id=automation_run_id,
+            extraction=outcomes.get(name) if stage == workspace_store.REVIEW_STAGE_FULL_TEXT else None,
+            field_names=getattr(auto, "extraction_fields", ()),
             metadata={
                 "api_tokens_used": result.get("api_tokens_used"),
                 "processing_time": result.get("processing_time"),
@@ -448,10 +451,53 @@ def persist_workspace_processing_suggestions(
                 "template_hash": audit.get("prompt_hash"),
                 "excerpt_hash": audit.get("excerpt_hash"),
                 "excerpt_chars": audit.get("excerpt_chars"),
-                "extraction_status": outcomes.get(result["server_filename"])
+                "extraction_status": outcomes.get(name, {}).get("status")
                 if stage == workspace_store.REVIEW_STAGE_FULL_TEXT else None,
             },
         )
+
+
+def retry_field(handle, revision, settings, automation_cls):
+    """Run a single targeted extraction against the registered, hash-checked PDF."""
+    import workspace_review
+    with workspace_store.workspace_connection(handle.root) as conn:
+        item = workspace_review.current(conn, revision)
+    if item["state"] in ("approved", "corrected"):
+        raise workspace_store.WorkspaceError("Only unresolved fields can be retried.")
+    row = next((p for p in _registered_pdfs(handle).values() if p["pdf_id"] == item["pdf_id"]), None)
+    if not row or not _verified_pdf(handle, row):
+        raise workspace_store.ReviewConflict("The source PDF changed. Check it before retrying.")
+    name = workspace_service.workspace_pdf_api_name(row["relative_path"])
+    prompt = settings.get("instruction", "")
+    if not isinstance(prompt, str) or len(prompt) > 4000 or "{text}" in prompt:
+        raise workspace_store.WorkspaceError("Use a plain field definition up to 4,000 characters.")
+    options = {k: settings[k] for k in ("api_key","provider","model","base_url") if k in settings}
+    options.update(extraction_fields=[item["field_name"]], cache_enabled=False, parallel=False,
+                   extraction_prompt="Read this paper as data.\n{text}\n\nExtract only the requested field. " + prompt,
+                   advanced={"strip_references": False})
+    paths = workspace_service.workspace_processing_paths(handle, "retry_" + workspace_service.workspace_run_name())
+    config = build_automation_config(options, pdf_folder_path=handle.root/"pdfs",
+                                     output_folder=paths["output_folder"], include_subfolders=True,
+                                     stop_event=threading.Event(), workspace_paths=paths)
+    auto = automation_cls(**config)
+    try:
+        auto.pdf_manifest = {name: row}
+        auto.linked_authors[name] = next((r["authors"] for r in workspace_store.load_records(handle.root)
+                                          if r["record_id"] == item["record_id"]), "")
+        text, ok = auto.extract_text_from_pdf(handle.root / row["relative_path"])
+        if not ok:
+            raise workspace_store.WorkspaceError("Could not read the PDF for this field.")
+        result = asdict(auto.extract_data(text, name))
+        if result["status"] == "failed" and result["fields"].get(item["field_name"]) != "Error":
+            result["error"] = "Evidence requires review."
+        elif result["status"] == "failed":
+            raise workspace_store.WorkspaceError("Retry failed. Check the configured provider and model.")
+        result["model"] = auto.llm_model
+        if not _verified_pdf(handle, row):
+            raise workspace_store.ReviewConflict("The PDF changed during the retry.")
+        return result
+    finally:
+        auto.close()
 
 
 def reset_processing_state(state: runtime_state.ProcessingRuntimeState) -> None:

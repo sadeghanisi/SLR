@@ -28,7 +28,7 @@ It is not yet a full collaborative systematic review management platform. The cu
 
 - WebApp is currently single-user and local-only.
 - Workspace mode has a persistent single-reviewer queue, but no dual-reviewer workflow, conflict UI, or adjudication workflow yet.
-- Structured extraction is not yet persisted as a workspace review workflow.
+- Workspace field review supports new PDF runs. Earlier file-only extractions still require manual reconciliation.
 - Outputs are primarily files rather than a full review dashboard.
 - Limited cost controls beyond token reporting and provider guidance.
 - Possible Desktop/WebApp drift as both interfaces evolve.
@@ -42,7 +42,7 @@ It is not yet a full collaborative systematic review management platform. The cu
 - No conflict resolution or kappa workflow yet.
 - No risk-of-bias or quality appraisal module yet.
 - No formal LLM validation benchmark yet.
-- No page-level quote traceability yet.
+- Extend extracted quote locations to in-document highlighting and table-cell coordinates.
 - No OCR workflow for scanned or image-only PDFs yet.
 
 ## 5. Near-Term Roadmap: v3.4.x
@@ -78,7 +78,7 @@ It is not yet a full collaborative systematic review management platform. The cu
 ## 8. Advanced Roadmap: v3.7+
 
 - Add OCR support for scanned or image-only PDFs.
-- Add page-level quote tracing for extracted evidence.
+- Highlight located evidence directly on PDF pages.
 - Add integrations with Zotero, Rayyan, Covidence, OpenAlex, and PubMed where feasible.
 - Support custom quality appraisal templates.
 - Offer optional RoB-, CASP-, JBI-, and GRADE-style appraisal templates while avoiding claims of automatic methodological compliance.
